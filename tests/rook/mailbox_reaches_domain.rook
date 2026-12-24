@@ -1,0 +1,70 @@
+// A record that arrives while its core is running a domain is counted too: it is taken by domain_irq (domain.s), not
+// irq_entry (decision 224; mailbox_reaches_core covers a core that is idle).
+// Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its spin handler first
+// tells Watcher, on core 0, that it has started, then counts to 500000 (a few milliseconds; a domain cannot read the
+// clock). Watcher's `started` runs on core 0 while core 1 spins: it notes core 1's count of mailbox interrupts and sends
+// `next`, whose interrupt arrives during the spin. Once that has settled, and before anything else is sent to core 1,
+// core 1's count must have grown. (If core 0 were so slow that the spin had ended, `next` would be counted by irq_entry
+// instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true, then the
+// one message counted, 1.
+// expect: true
+// expect: 1
+
+import actors: run_until_idle
+import print: print_bool, print_u64, test_mailbox_interrupts
+
+actor Watcher {
+    mut before: u64
+
+    new() {
+        .before = 0
+    }
+
+    lossy on started(c: Counter) {
+        .before = test_mailbox_interrupts(1)
+        c.next()
+    }
+
+    lossy on show(n: u64) {
+        print_u64(n)
+    }
+
+    lossy on check() {
+        print_bool(test_mailbox_interrupts(1) > .before)
+    }
+}
+
+separate actor Counter {
+    mut count: u64
+
+    new() {
+        .count = 0
+    }
+
+    lossy on spin(w: Watcher) {
+        w.started(self)
+        mut i: u64 = 0
+        spinning: loop i < 500000 {
+            i += 1
+        }
+    }
+
+    lossy on next() {
+        .count += 1
+    }
+
+    lossy on report(to: Watcher) {
+        to.show(.count)
+    }
+}
+
+fn test_main() {
+    watcher: Watcher = spawn Watcher()
+    counter: Counter = spawn Counter()
+    counter.spin(watcher)
+    run_until_idle()
+    watcher.check()                             // before any other record goes to core 1 (report's would be counted
+    run_until_idle()                            // by irq_entry and hide a domain_irq that does not count)
+    counter.report(watcher)
+    run_until_idle()
+}

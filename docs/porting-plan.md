@@ -11,7 +11,7 @@ rest is derived and open to review. The contract it produces is
 | Phase | What | State |
 |---|---|---|
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
-| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (decision 223) in review; 1.3 next: first a test that a mailbox interrupt reaches its core (the owner agreed), then the macros |
+| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (decision 223, #101); 1.3: the test that a mailbox interrupt reaches its core (decision 224) in review, then the macros |
 | 2 | The architecture contract | not started |
 | 3 | A harness that knows about architectures | not started |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
@@ -95,6 +95,13 @@ local peripherals at `0x40000000`); `raven/main.rook` has a third copy of the co
   - the mailbox write in `ring_push`;
   - `cores_release`;
   - `irq_init`.
+
+  *First, agreed with the owner (decision 224):* a test that a record's mailbox interrupt
+  reaches the core it is for and no other (`mailbox_reaches_core`, and `mailbox_reaches_domain` for a core in a domain), because until then a
+  wrong mailbox address passed every test (the 1 ms idle wake-up hid it, found in 1.2). The
+  count exists only in the test builds, so the kernel's image is unchanged. Also for 1.3:
+  `kernel/test/print.s` builds `IRQ_ENABLE_2` from two 16-bit halves (`mov`/`movk`), which
+  `harness/board_assembly` cannot see.
 
 ## Phase 2: the architecture contract (2 PRs)
 
