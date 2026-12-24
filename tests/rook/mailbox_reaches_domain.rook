@@ -1,12 +1,15 @@
 // A record that arrives while its core is running a domain is counted too: it is taken by domain_irq (domain.s), not
 // irq_entry (decision 224; mailbox_reaches_core covers a core that is idle).
-// Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its spin handler first
-// tells Watcher, on core 0, that it has started, then counts to 200000 (1.5 to 3.5 ms in QEMU, well inside the 100 ms
-// budget, which a stalled host can eat into: decision 227; a domain cannot read the clock). Watcher's `started` runs on core 0 while core 1 spins: it notes core 1's count of mailbox interrupts and sends
-// `next`, whose interrupt arrives during the spin. Once that has settled, and before anything else is sent to core 1,
-// core 1's count must have grown. (If core 0 were so slow that the spin had ended, `next` would be counted by irq_entry
-// instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true, then the
-// one message counted, 1.
+// Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its first spin handler
+// tells Watcher, on core 0, that it has started; each spin counts to 100000 (about 1 to 2 ms in QEMU; a domain cannot
+// read the clock) and sends itself the next, 20 in all. Each handler has its own 100 ms budget, so each is far inside
+// it, while together they keep core 1 in the domain for 20 to 40 ms (decision 227: one long spin came near the budget
+// on a stalled host, and a short one could end before core 0 answered when the whole suite ran). Watcher's `started`
+// runs on core 0 meanwhile: it notes core 1's count of mailbox interrupts and sends `next`, whose interrupt arrives
+// while core 1 runs a spin. Once that has settled, and before anything else is sent to core 1, core 1's count must have
+// grown. (If it arrived between two spins, or after the last, while core 1 was in Raven, `next` would be counted by
+// irq_entry instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true,
+// then the one message counted, 1.
 // expect: true
 // expect: 1
 
@@ -34,6 +37,8 @@ actor Watcher {
     }
 }
 
+SPINS: u64 = 20
+
 separate actor Counter {
     mut count: u64
 
@@ -41,11 +46,16 @@ separate actor Counter {
         .count = 0
     }
 
-    lossy on spin(w: Watcher) {
-        w.started(self)
+    lossy on spin(w: Watcher, left: u64) {
+        if left == SPINS {
+            w.started(self)
+        }
         mut i: u64 = 0
-        spinning: loop i < 200000 {
+        spinning: loop i < 100000 {
             i += 1
+        }
+        if left > 1 {
+            self.spin(w, left - 1)
         }
     }
 
@@ -61,7 +71,7 @@ separate actor Counter {
 fn test_main() {
     watcher: Watcher = spawn Watcher()
     counter: Counter = spawn Counter()
-    counter.spin(watcher)
+    counter.spin(watcher, SPINS)
     run_until_idle()
     watcher.check()                             // before any other record goes to core 1 (report's would be counted
     run_until_idle()                            // by irq_entry and hide a domain_irq that does not count)
