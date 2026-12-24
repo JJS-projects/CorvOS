@@ -11,7 +11,7 @@ rest is derived and open to review. The contract it produces is
 | Phase | What | State |
 |---|---|---|
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
-| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (decision 223, #101); 1.3: the test that a mailbox interrupt reaches its core (decision 224) in review, then the macros |
+| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (decision 225) in review |
 | 2 | The architecture contract | not started |
 | 3 | A harness that knows about architectures | not started |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
@@ -102,6 +102,12 @@ local peripherals at `0x40000000`); `raven/main.rook` has a third copy of the co
   count exists only in the test builds, so the kernel's image is unchanged. Also for 1.3:
   `kernel/test/print.s` builds `IRQ_ENABLE_2` from two 16-bit halves (`mov`/`movk`), which
   `harness/board_assembly` cannot see.
+
+  *Built in 1.3 (decision 225):* six macros in `board.inc` (the list above, with the IRQ
+  paths' read and acknowledge as two, and `irq_enable_source`'s line enable as well), each the same instructions as before, so
+  every image is byte-identical. `harness/board_macros` checks that `board.inc` defines them
+  and that no other kernel file names a register behind them. `print.s` now builds
+  `IRQ_ENABLE_2` from its name (the same two instructions).
 
 ## Phase 2: the architecture contract (2 PRs)
 

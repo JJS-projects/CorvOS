@@ -59,10 +59,10 @@ ring_push:
     dsb     st                          // ... and visible before the interrupt below (a Device write) can wake the reader: a
                                         // release does not hold back later stores (decision 217)
     sev
-    ldr     x9, =CORE0_MBOX0_SET        // x0 is still `dst`. Every core sleeps in `wfi` (QEMU spins a core in `wfe`, which cost
-    add     x9, x9, x0, lsl #4          // four busy threads for each test: decision 191), which `sev` does not wake: raise its
-    mov     w10, #1                     // mailbox 0 interrupt (its write-set register, 16 bytes on for each core; vectors.s
-    str     w10, [x9]                   // clears it). `sev` is kept for a core that is still in a `wfe` of the boot code.
+    board_mailbox_raise 0, 9, 10        // x0 is still `dst`. Every core sleeps in `wfi` (QEMU spins a core in `wfe`, which cost
+                                        // four busy threads for each test: decision 191), which `sev` does not wake: raise its
+                                        // mailbox interrupt (board.inc; vectors.s clears it). `sev` is kept for a core that is
+                                        // still in a `wfe` of the boot code.
     mov     x0, #1
     ret
 1:  mov     x0, #0

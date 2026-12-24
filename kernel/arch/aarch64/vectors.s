@@ -55,16 +55,10 @@ irq_entry:
 // switches those sources off at the controller; the scheduler turns them into
 // messages between turns (decision 134) and switches them back on. Uses four
 // registers, saved at the entry, then returns to what was running.
-1:  mrs     x2, mpidr_el1               // A record in a ring for this core (rings.s raises the core's mailbox 0 interrupt,
-    and     x2, x2, #3                  // decision 183): nothing to note, only to clear. The scheduler's next turn drains the
-    lsl     x2, x2, #2                  // rings; the interrupt was all that was needed to wake the core from `wfi`.
-    ldr     x0, =CORE0_IRQ_SOURCE       // core n's is 4 * n further
-    ldr     w1, [x0, x2]
-    tbz     w1, #4, 3f                  // bit 4: mailbox 0
-    ldr     x0, =CORE0_MBOX0_CLEAR      // core n's is 16 * n further
-    lsl     x2, x2, #2
-    mov     w1, #-1
-    str     w1, [x0, x2]
+// A record in a ring for this core (rings.s raises the core's mailbox interrupt, decision 183): nothing to note, only
+// to clear. The scheduler's next turn drains the rings; the interrupt was all that was needed to wake the core from
+// `wfi`. (board.inc: the board's macros.)
+1:  board_mailbox_take 0, 1, 2, 3f      // x2 = 16 * core
 .ifdef ROOK_TEST
     ldr     x0, =test_mailbox_counts    // the test builds count each core's mailbox interrupts (decision 224), read by
     add     x0, x0, x2, lsr #1          // test_mailbox_interrupts (kernel/test/print.s): this core's word, 8 * core on
@@ -75,11 +69,7 @@ irq_entry:
     ldp     x2, x3, [sp], #16
     ldp     x0, x1, [sp], #16
     eret
-3:  ldr     x0, =IRQ_PENDING_2          // sources 32 to 63
-    ldr     w1, [x0]
-    cbz     w1, 2f                      // nothing we know of: report it
-    ldr     x2, =IRQ_DISABLE_2          // switch off what fired
-    str     w1, [x2]
+3:  board_peripherals_take 0, 1, 2, 2f // x1 = the sources that fired, now switched off; none: 2f
     mrs     x2, tpidr_el1               // this core's actor arena
     ldr     x2, [x2, #176]              // (T_ARENA in domain.s)
     ldr     x3, [x2, #48]               // the pending word
