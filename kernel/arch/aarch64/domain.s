@@ -318,22 +318,6 @@ domain_reset_pool_map:
     isb
     ret
 
-// u64 domain_actor(d) / void domain_set_actor(d, actor): the actor that lives in domain d (0: free). Raven's
-// record of which domains are in use; it is kept here, out of the domains' reach.
-    .global domain_actor
-domain_actor:
-    mrs     x1, tpidr_el1
-    add     x1, x1, #(T_ACTORS - 8)
-    ldr     x0, [x1, x0, lsl #3]
-    ret
-
-    .global domain_set_actor
-domain_set_actor:
-    mrs     x2, tpidr_el1
-    add     x2, x2, #(T_ACTORS - 8)
-    str     x1, [x2, x0, lsl #3]
-    ret
-
 // u64 domain_pool_base(d): the physical address of domain d's pool (identity mapped for Raven)
     .global domain_pool_base
 domain_pool_base:
@@ -341,20 +325,6 @@ domain_pool_base:
     mrs     x1, tpidr_el1
     ldr     x1, [x1, #T_POOL0]          // this core's pools
     add     x0, x1, x0, lsl #21
-    ret
-
-// void domain_wipe(d): zeroes domain d's pool (2 MB). Raven does this before a domain starts afresh.
-    .global domain_wipe
-domain_wipe:
-    sub     x0, x0, #1
-    mrs     x1, tpidr_el1
-    ldr     x1, [x1, #T_POOL0]
-    add     x1, x1, x0, lsl #21
-    mov     x2, #0x200000
-    add     x2, x1, x2
-1:  stp     xzr, xzr, [x1], #16
-    cmp     x1, x2
-    b.lo    1b
     ret
 
 // void domain_wipe_data(d): zeroes what a domain has made of its pool, the stack and the data (not the guard, which
@@ -653,12 +623,6 @@ domain_fault_esr:
 domain_fault_far:
     mrs     x0, tpidr_el1
     ldr     x0, [x0, #(T_FRAME + F_FAR)]
-    ret
-
-    .global domain_fault_elr         // u64: where EL0 was (ELR_EL1)
-domain_fault_elr:
-    mrs     x0, tpidr_el1
-    ldr     x0, [x0, #(T_FRAME + F_ELR)]
     ret
 
     .section .bss

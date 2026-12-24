@@ -124,30 +124,6 @@ ring_pop:
 1:  mov     x0, #0
     ret
 
-// u64 rings_waiting(void): bit n is set if the ring from core n to this core holds a record.
-    .global rings_waiting
-rings_waiting:
-    mrs     x1, mpidr_el1
-    and     x1, x1, #3
-    mov     x0, #0
-    mov     x2, #0                      // src
-1:  lsl     x3, x2, #2
-    add     x3, x3, x1
-    ldr     x4, =rings
-    add     x4, x4, x3, lsl #RING_STRIDE_SHIFT
-    ldr     x5, [x4]
-    add     x6, x4, #64
-    ldar    x7, [x6]
-    cmp     x5, x7
-    b.eq    2f
-    mov     x8, #1
-    lsl     x8, x8, x2
-    orr     x0, x0, x8
-2:  add     x2, x2, #1
-    cmp     x2, #4
-    b.lo    1b
-    ret
-
 // void pending_add(n) / void pending_sub(n) / u64 pending_load(void): the number of messages (in a mailbox, in a ring,
 // or being handled) that no core has finished with, over all cores. A core waiting for the system to be quiet
 // looks at it.
@@ -188,13 +164,6 @@ atomic_increment:
     mov     x0, x1
     ret
 
-// void core_wait_event(void): sleeps until another core executes `sev` (ring_push does), or an interrupt, unless one
-// already has.
-    .global core_wait_event
-core_wait_event:
-    wfe
-    ret
-
 // void core_pause(void): a hint to the core that it is waiting in a loop.
     .global core_pause
 core_pause:
@@ -210,8 +179,9 @@ ring_scratch:
     add     x0, x1, x0, lsl #7
     ret
 
-// u64 domain_actor_of(core, d) / void domain_set_actor_of(core, d, actor) / u64 domain_pool_base_of(core, d): the
-// same as domain_actor, domain_set_actor and domain_pool_base for another core's domains. Core 0 sets one of
+// u64 domain_actor_of(core, d) / void domain_set_actor_of(core, d, actor): the actor that lives in domain d of core
+// `core` (0: free), Raven's record of which domains are in use, kept in that core's block out of the domains' reach;
+// u64 domain_pool_base_of(core, d): the same as domain_pool_base for another core's domains. Core 0 sets one of
 // another core's up when it places an actor there, before any message tells that core about it. The state is read with
 // an acquire and written with a release (decision 211): a domain's own core wipes its pool and then marks it free, and core 0,
 // which takes a free domain and writes into its pool, must see the wipe done before it sees the domain free.
@@ -284,13 +254,6 @@ spawn_next_core:
     str     x2, [x1]
     add     x0, x0, #1
     and     x0, x0, #3
-    ret
-
-// u64 spawn_count(void): how many `separate` actors have been placed so far.
-    .global spawn_count
-spawn_count:
-    ldr     x1, =next_core
-    ldr     x0, [x1]
     ret
 
     .section .bss
