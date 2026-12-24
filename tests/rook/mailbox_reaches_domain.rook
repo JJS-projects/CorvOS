@@ -1,8 +1,8 @@
 // A record that arrives while its core is running a domain is counted too: it is taken by domain_irq (domain.s), not
 // irq_entry (decision 224; mailbox_reaches_core covers a core that is idle).
 // Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its spin handler first
-// tells Watcher, on core 0, that it has started, then counts to 500000 (a few milliseconds; a domain cannot read the
-// clock). Watcher's `started` runs on core 0 while core 1 spins: it notes core 1's count of mailbox interrupts and sends
+// tells Watcher, on core 0, that it has started, then counts to 200000 (1.5 to 3.5 ms in QEMU, well inside the 100 ms
+// budget, which a stalled host can eat into: decision 227; a domain cannot read the clock). Watcher's `started` runs on core 0 while core 1 spins: it notes core 1's count of mailbox interrupts and sends
 // `next`, whose interrupt arrives during the spin. Once that has settled, and before anything else is sent to core 1,
 // core 1's count must have grown. (If core 0 were so slow that the spin had ended, `next` would be counted by irq_entry
 // instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true, then the
@@ -44,7 +44,7 @@ separate actor Counter {
     lossy on spin(w: Watcher) {
         w.started(self)
         mut i: u64 = 0
-        spinning: loop i < 500000 {
+        spinning: loop i < 200000 {
             i += 1
         }
     }
