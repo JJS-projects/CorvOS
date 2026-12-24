@@ -93,36 +93,22 @@ handler_table_end:
     add     x0, x0, :lo12:rook_handler_table_end
     ret
 
-// void irq_init(void): lets the physical timer interrupt the core, and unmasks IRQs.
-// The Pi's per-core interrupt controller (ARM local peripherals, board.inc) routes
-// the non-secure physical timer, bit 1 of CORE0_TIMER_IRQCNTL, to the
-// core's IRQ; each core has its own register, 4 bytes on from the last (decision 178).
+// void irq_init(void): lets the physical timer (the handler budget), the virtual timer (the idle backstop of
+// idle_until_interrupt, below) and another core's mailbox write (rings.s) interrupt this core, through the board's
+// per-core interrupt routing (board.inc's board_interrupts_route), and unmasks IRQs.
     .global irq_init
 irq_init:
     msr     cntp_ctl_el0, xzr           // the timer starts disarmed
-    ldr     x0, =CORE0_TIMER_IRQCNTL    // core n's is 4 * n further
-    mrs     x2, mpidr_el1
-    and     x2, x2, #3
-    add     x0, x0, x2, lsl #2
-    mov     w1, #10                     // nCNTPNSIRQ (bit 1) and nCNTVIRQ (bit 3) -> IRQ. The virtual timer is the idle
-    str     w1, [x0]                    // backstop of idle_until_interrupt, below
-    ldr     x0, =CORE0_MBOX_IRQCNTL     // core n's is 4 * n further
-    add     x0, x0, x2, lsl #2
-    mov     w1, #1                      // mailbox 0 -> IRQ: how another core wakes this one from `wfi` (rings.s)
-    str     w1, [x0]
+    board_interrupts_route 0, 1, 2
     msr     daifclr, #2                 // unmask IRQ
     isb
     ret
 
 // void irq_enable_source(u64 line): lets peripheral interrupt `line` (32 to 63) through
-// the Pi's interrupt controller (IRQ enable 2).
+// the board's interrupt controller (board.inc's board_peripheral_enable).
     .global irq_enable_source
 irq_enable_source:
-    sub     x0, x0, #32
-    mov     w1, #1
-    lsl     w1, w1, w0
-    ldr     x2, =IRQ_ENABLE_2
-    str     w1, [x2]
+    board_peripheral_enable 0, 1, 2
     ret
 
 // u64 irq_take_pending(void): the sources that have fired since the last call (bit

@@ -4,6 +4,8 @@
 // apart from kernel messages. Rook test programs get them from
 // tests/rook/support/trusted/print.rook.
 
+    .include "board.inc"                // IRQ_ENABLE_2, for probe_irq_registers
+
     .section .text
 
 // void print_u64(u64 x)
@@ -83,8 +85,8 @@ probe_irq_registers:
     movk    w2, #0x3333, lsl #16
     mov     w3, #0x4444
     movk    w3, #0x4444, lsl #16
-    mov     w4, #0xB214                 // IRQ enable 2: the store that lets line 57 through,
-    movk    w4, #0x3F00, lsl #16        // done here so the interrupt comes with the values set
+    mov     w4, #(IRQ_ENABLE_2 & 0xFFFF)        // the store that lets line 57 through, done here so the
+    movk    w4, #(IRQ_ENABLE_2 >> 16), lsl #16  // interrupt comes with the values set (x0-x3 are taken)
     mov     w5, #1
     lsl     w5, w5, #25
     str     w5, [x4]

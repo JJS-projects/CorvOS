@@ -92,21 +92,12 @@ halt:
     b       halt
 
 // void cores_release(void): lets cores 1-3 go. The firmware (QEMU's raspi3b and raspi3ap do, and the Pi's own stub
-// does) holds them in a loop that waits for an address in a "spin table" (board.inc): 0xe0 for core 1, 0xe8 for core 2, 0xf0 for
-// core 3. They arrive at secondary_entry at EL2 (or EL1) with the MMU and the caches off, so the table is cleaned to
-// memory, not left in this core's cache.
+// does) holds them until it is given an address (board.inc's board_cores_release: on this board a "spin table").
+// They arrive at secondary_entry at EL2 (or EL1) with the MMU and the caches off.
     .global cores_release
 cores_release:
     ldr     x1, =secondary_entry
-    mov     x2, #SPIN_TABLE
-    mov     x3, #3
-1:  str     x1, [x2]
-    dc      civac, x2
-    add     x2, x2, #8
-    subs    x3, x3, #1
-    b.ne    1b
-    dsb     sy
-    sev
+    board_cores_release 1, 2, 3
     ret
 
 // Cores 1-3 start here, once released. Same steps as core 0 (above) down to EL1, then their own stack, the same

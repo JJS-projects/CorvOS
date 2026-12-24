@@ -586,16 +586,7 @@ domain_irq:
     isb
     mov     x0, #REASON_TIMEOUT
     b       leave_domain
-1:  mrs     x2, mpidr_el1               // a record for this core in a ring (mailbox 0, decision 183): clear it, the domain goes on
-    and     x2, x2, #3
-    lsl     x2, x2, #2
-    ldr     x0, =CORE0_IRQ_SOURCE       // + 4 * core
-    ldr     w1, [x0, x2]
-    tbz     w1, #4, 3f
-    ldr     x0, =CORE0_MBOX0_CLEAR      // + 16 * core
-    lsl     x2, x2, #2
-    mov     w1, #-1
-    str     w1, [x0, x2]
+1:  board_mailbox_take 0, 1, 2, 3f      // a record for this core in a ring (decision 183): cleared, the domain goes on; x2 = 16 * core
 .ifdef ROOK_TEST
     ldr     x0, =test_mailbox_counts    // the test builds count each core's mailbox interrupts (decision 224), read by
     add     x0, x0, x2, lsr #1          // test_mailbox_interrupts (kernel/test/print.s): this core's word, 8 * core on
@@ -604,11 +595,7 @@ domain_irq:
     str     x1, [x0]
 .endif
     b       resume_current
-3:  ldr     x0, =IRQ_PENDING_2          // sources 32 to 63
-    ldr     w1, [x0]
-    cbz     w1, 2f
-    ldr     x2, =IRQ_DISABLE_2          // switch off what fired
-    str     w1, [x2]
+3:  board_peripherals_take 0, 1, 2, 2f // x1 = the sources that fired, now switched off; none: 2f
     mrs     x2, tpidr_el1
     ldr     x2, [x2, #T_ARENA]
     ldr     x3, [x2, #48]

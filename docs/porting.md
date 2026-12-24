@@ -22,8 +22,8 @@ Raven's Rook code above these layers is the same on every port.
 
 ## The board contract
 
-*Written in phase 1* (1.1, decision 221, is done for Rook; the assembly half is 1.2 and
-1.3). The facts a board supplies, and where:
+*Written in phase 1* (done: Rook in 1.1, decision 221; the assembly's names in 1.2,
+decision 222; its code, as macros, in 1.3, decision 225). The facts a board supplies, and where:
 
 - in Rook, `raven/trusted/board.rook`, public constants (numbers only; decision 221):
 
@@ -58,10 +58,30 @@ Raven's Rook code above these layers is the same on every port.
 
   `harness/board_assembly` fails if `board.inc` and `board.rook` (or `link.ld`) disagree, or
   if one of these addresses (64 KB or more) is written as a number in another file under
-  `kernel/`. Still in the architecture files and due in 1.3: the code that uses these
-  registers (which bit, the per-core strides), which becomes board macros for the
-  board's interrupt read and acknowledge, the mailbox write that interrupts another core,
-  releasing the secondary cores, and setting up interrupts.
+  `kernel/`.
+
+  The same file holds, as GAS macros (1.3, decision 225), the code that touches the
+  interrupt, mailbox and spin-table registers (which bit, the per-core strides). Macros, not
+  calls, so the hot paths are the same instructions. Registers are passed by number (`0` is
+  `x0`, or `w0` where 32 bits are meant), and each macro uses only those; a label argument
+  is where to go when the macro's case does not hold. Another board defines the same macros,
+  with the same arguments and effect:
+
+  | Macro | Used in | What it does |
+  |---|---|---|
+  | `board_mailbox_take a, b, off, not_mailbox` | `irq_entry` (`vectors.s`), `domain_irq` (`domain.s`) | if this core's IRQ is its mailbox, clears it, leaving `x<off>` = 16 × core (the test builds' count reads it, decision 224); else branches |
+  | `board_peripherals_take a, bits, b, none` | the same two | puts the peripheral sources that fired in `x<bits>` (bit n is line 32 + n) and switches them off; none: branches |
+  | `board_peripheral_enable line, bit, a` | `irq_enable_source` (`actors.s`) | lets peripheral line `x<line>` (32 to 63) through |
+  | `board_mailbox_raise core, a, b` | `ring_push` (`rings.s`) | raises core `x<core>`'s mailbox interrupt, waking it from `wfi` |
+  | `board_interrupts_route a, b, core` | `irq_init` (`actors.s`) | routes this core's physical and virtual timers and its mailbox to its IRQ |
+  | `board_cores_release entry, a, n` | `cores_release` (`start.s`) | sends cores 1 to 3 to `x<entry>` |
+
+  `harness/board_macros` fails if `board.inc` lacks one of these, or if a kernel file other
+  than `board.inc` names one of the registers behind them. The test probes in `kernel/test/`
+  may (`probe_irq_registers` enables a UART line by hand). The macros are shaped by this
+  board: a board with a GIC would read and end an interrupt by its number, and the
+  peripheral sources are a 32-bit mask of lines 32 to 63. Those shapes are open to change
+  with the second board, which is the first real test of this contract.
 
 ## The architecture contract
 

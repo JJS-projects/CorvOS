@@ -1536,6 +1536,62 @@ def check_board_assembly():
     return None
 
 
+# The board's macros (decision 225): what another board's board.inc must define, and the names of the registers they
+# touch, which no other kernel file may use: it calls a macro instead. Test probes (kernel/test/) may poke a register.
+BOARD_MACROS = ("board_mailbox_take", "board_peripherals_take", "board_peripheral_enable", "board_mailbox_raise",
+                "board_interrupts_route", "board_cores_release")
+BOARD_MACRO_REGISTERS = ("IRQ_PENDING_2", "IRQ_ENABLE_2", "IRQ_DISABLE_2", "CORE0_TIMER_IRQCNTL", "CORE0_MBOX_IRQCNTL",
+                         "CORE0_IRQ_SOURCE", "CORE0_MBOX0_SET", "CORE0_MBOX0_CLEAR", "SPIN_TABLE")
+
+
+def board_register_uses(kernel_dir=os.path.join(ROOT, "kernel"), board_path=BOARD_INC):
+    """`file:line: NAME` for each use of a register behind a board macro in an assembly file other than board.inc and
+    those under kernel/test/; comments do not count."""
+    uses = []
+    for path in sorted(glob.glob(os.path.join(kernel_dir, "**", "*.s"), recursive=True) +
+                       glob.glob(os.path.join(kernel_dir, "**", "*.inc"), recursive=True)):
+        if os.path.abspath(path) == os.path.abspath(board_path) or \
+                os.path.relpath(path, kernel_dir).split(os.sep)[0] == "test":
+            continue
+        for number, raw in enumerate(open(path), 1):
+            for name in re.findall(r"\b[A-Z0-9_]+\b", raw.split("//")[0]):
+                if name in BOARD_MACRO_REGISTERS:
+                    uses.append(f"{os.path.relpath(path, ROOT)}:{number}: {name}")
+    return uses
+
+
+def board_macros_missing(text):
+    """The names in BOARD_MACROS that the text of a board.inc does not define."""
+    return [m for m in BOARD_MACROS if not re.search(rf"^\s*\.macro\s+{m}\b", text, re.M)]
+
+
+def check_board_macros():
+    """The board's interrupt, mailbox and core-release code is in board.inc's macros (decision 225): board.inc defines
+    each of them, and no kernel file outside it (but the test probes) names a register they touch. Checked on a copy
+    of kernel/ with a mailbox write put back into rings.s, and on a board.inc without board_mailbox_raise."""
+    import shutil
+    import tempfile
+    text = open(BOARD_INC).read()
+    missing = board_macros_missing(text)
+    if missing:
+        return "board.inc does not define " + ", ".join(missing)
+    uses = board_register_uses()
+    if uses:
+        return "a register behind a board macro is used outside board.inc: " + "; ".join(uses)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "kernel")
+        shutil.copytree(os.path.join(ROOT, "kernel"), copy)
+        with open(os.path.join(copy, "arch", "aarch64", "rings.s"), "a") as f:
+            f.write("    ldr     x9, =CORE0_MBOX0_SET        // put back\n")
+        uses = board_register_uses(copy, os.path.join(copy, "board", "pizero2w", "board.inc"))
+        if len(uses) != 1 or "rings.s" not in uses[0] or "CORE0_MBOX0_SET" not in uses[0]:
+            return f"a mailbox write put back into rings.s was not found: {uses}"
+    without = re.sub(r"\.macro\s+board_mailbox_raise\b", ".macro board_mailbox_raised", text)
+    if board_macros_missing(without) != ["board_mailbox_raise"]:
+        return f"a board.inc without board_mailbox_raise was not noticed: {board_macros_missing(without)}"
+    return None
+
+
 def check_image_identity():
     """tools/image-identity.py (decision 220) passes identical images, names one that differs (with the first
     differing line of its assembly) or is missing, lists a new one without failing, and reads its list of images
@@ -2074,6 +2130,8 @@ HARNESS_TESTS = [
                 check_soak_tool),
     HarnessTest("harness/board_numbers", "The board's numbers are written only in raven/trusted/board.rook, not in "
                 "Raven or the compiler, and it gives every fact a board must", check_board_numbers),
+    HarnessTest("harness/board_macros", "The board's interrupt, mailbox and core-release code is in board.inc's "
+                "macros, and no other kernel file names the registers they touch", check_board_macros),
     HarnessTest("harness/board_assembly", "The board's addresses for the assembly are written only in its board.inc, "
                 "which agrees with board.rook and link.ld", check_board_assembly),
     HarnessTest("harness/image_identity", "tools/image-identity.py passes identical images and names one that "
