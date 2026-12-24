@@ -97,7 +97,7 @@ local peripherals at `0x40000000`); `raven/main.rook` has a third copy of the co
   - `irq_init`.
 
   *First, agreed with the owner (decision 224):* a test that a record's mailbox interrupt
-  reaches the core it is for and no other (`mailbox_reaches_core`), because until then a
+  reaches the core it is for and no other (`mailbox_reaches_core`, and `mailbox_reaches_domain` for a core in a domain), because until then a
   wrong mailbox address passed every test (the 1 ms idle wake-up hid it, found in 1.2). The
   count exists only in the test builds, so the kernel's image is unchanged. Also for 1.3:
   `kernel/test/print.s` builds `IRQ_ENABLE_2` from two 16-bit halves (`mov`/`movk`), which
