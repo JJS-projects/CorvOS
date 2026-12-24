@@ -185,3 +185,14 @@ probe_clobber:
     mov     x27, #0
     mov     x28, #0
     b       actor_failed
+
+// u64 test_mailbox_interrupts(u64 core): how many mailbox interrupts `core` (0 to 3; other bits ignored) has taken since
+// boot: vectors.s and domain.s count them in the test builds (decision 224). A record for a core raises its mailbox
+// interrupt (rings.s), so a test can check that each record woke the core it was for and no other.
+    .section .text
+    .global test_mailbox_interrupts
+test_mailbox_interrupts:
+    and     x0, x0, #3
+    ldr     x1, =test_mailbox_counts
+    ldr     x0, [x1, x0, lsl #3]
+    ret

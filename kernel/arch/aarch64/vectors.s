@@ -65,6 +65,13 @@ irq_entry:
     lsl     x2, x2, #2
     mov     w1, #-1
     str     w1, [x0, x2]
+.ifdef ROOK_TEST
+    ldr     x0, =test_mailbox_counts    // the test builds count each core's mailbox interrupts (decision 224), read by
+    add     x0, x0, x2, lsr #1          // test_mailbox_interrupts (kernel/test/print.s): this core's word, 8 * core on
+    ldr     x1, [x0]                    // (x2 is 16 * core); only this core writes it
+    add     x1, x1, #1
+    str     x1, [x0]
+.endif
     ldp     x2, x3, [sp], #16
     ldp     x0, x1, [sp], #16
     eret
@@ -163,3 +170,13 @@ k15: .asciz "SError, lower EL, AArch32"
     .balign 8
 kind_names:
     .quad k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15
+
+.ifdef ROOK_TEST
+// One word a core: how many mailbox interrupts it has taken (counted above and in domain.s's domain_irq). Only in the
+// test builds, so the kernel itself is unchanged (decision 224).
+    .section .bss
+    .balign 8
+    .global test_mailbox_counts
+test_mailbox_counts:
+    .skip   8 * 4
+.endif

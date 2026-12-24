@@ -1,0 +1,55 @@
+// A record for another core raises that core's mailbox interrupt and no other core's (decision 224). Until this test,
+// a mailbox write aimed at the wrong core passed every test: an idle core also wakes every 1 ms (decision 191), so the
+// records were still handled, only later.
+// Worked out: Counter is a `separate` actor, so it runs on core 1 (decision 180); this test runs on core 0. Ten sends go
+// from core 0 to core 1, so core 1 takes at least one mailbox interrupt (records that arrive together may share one).
+// The report comes back from core 1 to Printer on core 0, so core 0 takes at least one. Nothing runs on cores 2 and 3,
+// so they take none. Printed: the ten messages counted, 10, then three trues.
+// expect: 10
+// expect: true
+// expect: true
+// expect: true
+
+import actors: run_until_idle
+import print: print_bool, print_u64, test_mailbox_interrupts
+
+actor Printer {
+    lossy on show(n: u64) {
+        print_u64(n)
+    }
+}
+
+separate actor Counter {
+    mut count: u64
+
+    new() {
+        .count = 0
+    }
+
+    lossy on next() {
+        .count += 1
+    }
+
+    lossy on report(to: Printer) {
+        to.show(.count)
+    }
+}
+
+fn test_main() {
+    core_0: u64 = test_mailbox_interrupts(0)
+    core_1: u64 = test_mailbox_interrupts(1)
+    others: u64 = test_mailbox_interrupts(2) + test_mailbox_interrupts(3)
+    printer: Printer = spawn Printer()
+    counter: Counter = spawn Counter()
+    mut n: u64 = 0
+    sending: loop n < 10 {
+        counter.next()
+        n += 1
+    }
+    run_until_idle()
+    counter.report(printer)
+    run_until_idle()
+    print_bool(test_mailbox_interrupts(1) > core_1)
+    print_bool(test_mailbox_interrupts(0) > core_0)
+    print_bool(test_mailbox_interrupts(2) + test_mailbox_interrupts(3) == others)
+}
