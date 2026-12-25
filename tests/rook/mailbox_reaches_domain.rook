@@ -1,17 +1,35 @@
 // A record that arrives while its core is running a domain is counted too: it is taken by domain_irq (domain.s), not
 // irq_entry (decision 224; mailbox_reaches_core covers a core that is idle).
-// Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its spin handler first
-// tells Watcher, on core 0, that it has started, then counts to 500000 (a few milliseconds; a domain cannot read the
-// clock). Watcher's `started` runs on core 0 while core 1 spins: it notes core 1's count of mailbox interrupts and sends
-// `next`, whose interrupt arrives during the spin. Once that has settled, and before anything else is sent to core 1,
-// core 1's count must have grown. (If core 0 were so slow that the spin had ended, `next` would be counted by irq_entry
-// instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true, then the
-// one message counted, 1.
+// Worked out: Counter is a `separate` actor, so it runs in a domain on core 1 (decision 180). Its first spin handler
+// tells Watcher, on core 0, that it has started; each spin counts to 100000 (about 1 to 2 ms in QEMU; a domain cannot
+// read the clock) and sends itself the next, 20 in all. Each handler has its own 100 ms budget, so each is far inside
+// it, while together they keep core 1 in the domain for 20 to 40 ms (decision 227: one long spin came near the budget
+// on a stalled host, and a short one could end before core 0 answered when the whole suite ran). Watcher's `started`
+// runs on core 0 meanwhile: it notes core 1's count of mailbox interrupts and sends `next`, whose interrupt arrives
+// while core 1 runs a spin. Once that has settled, and before anything else is sent to core 1, core 1's count must grow
+// (within 20 ms: the interrupt may be taken just after the record). (If it arrived between two spins, or after the last, while core 1 was in Raven, `next` would be counted by
+// irq_entry instead: the test can then miss a bug in domain_irq's count, but never fails without one.) Printed: true,
+// then the one message counted, 1.
 // expect: true
 // expect: 1
 
 import actors: run_until_idle
+import hardware: counter_frequency, read_counter
 import print: print_bool, print_u64, test_mailbox_interrupts
+
+/// Whether core `core`'s count of mailbox interrupts grows past `before` within 20 ms. A core can take a record from its
+/// ring before it takes the interrupt that announced it, so the count may grow a little after the record is handled
+/// (always, under ICOUNT; on a host that stalls a core, now and then).
+fn grows(core: u64, before: u64) -> bool {
+    began: u64 = read_counter()
+    ticks: u64 = 20 * (counter_frequency() / 1000)
+    waiting: loop read_counter() - began < ticks {
+        if test_mailbox_interrupts(core) > before {
+            return true
+        }
+    }
+    return test_mailbox_interrupts(core) > before
+}
 
 actor Watcher {
     mut before: u64
@@ -30,9 +48,11 @@ actor Watcher {
     }
 
     lossy on check() {
-        print_bool(test_mailbox_interrupts(1) > .before)
+        print_bool(grows(1, .before))
     }
 }
+
+SPINS: u64 = 20
 
 separate actor Counter {
     mut count: u64
@@ -41,11 +61,16 @@ separate actor Counter {
         .count = 0
     }
 
-    lossy on spin(w: Watcher) {
-        w.started(self)
+    lossy on spin(w: Watcher, left: u64) {
+        if left == SPINS {
+            w.started(self)
+        }
         mut i: u64 = 0
-        spinning: loop i < 500000 {
+        spinning: loop i < 100000 {
             i += 1
+        }
+        if left > 1 {
+            self.spin(w, left - 1)
         }
     }
 
@@ -61,7 +86,7 @@ separate actor Counter {
 fn test_main() {
     watcher: Watcher = spawn Watcher()
     counter: Counter = spawn Counter()
-    counter.spin(watcher)
+    counter.spin(watcher, SPINS)
     run_until_idle()
     watcher.check()                             // before any other record goes to core 1 (report's would be counted
     run_until_idle()                            // by irq_entry and hide a domain_irq that does not count)

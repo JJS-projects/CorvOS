@@ -1370,6 +1370,33 @@ def check_icount_schedules():
     return None
 
 
+def check_mailbox_icount():
+    """The two tests that a record's mailbox interrupt is counted on its core (decision 224) give their expected output
+    under QEMU's instruction counter too (decision 227). There the schedule is fixed, so a bug in the counting fails
+    every time, where a run in real time can miss it when the host is loaded and core 0 answers late."""
+    global ICOUNT
+    if board_mode():
+        return None
+    saved = ICOUNT
+    try:
+        for name in ("mailbox_reaches_domain", "mailbox_reaches_core"):
+            image = os.path.join(ROOT, "build", "rook-tests", f"{name}.img")
+            if not os.path.exists(image):
+                return missing_image(image)
+            source = open(os.path.join(ROOT, "tests", "rook", f"{name}.rook")).read()
+            expected = ["out: " + e for e in re.findall(r"^// expect: (.*)$", source, re.M)]
+            for shift in ("1", "3"):
+                ICOUNT = shift
+                output, timed_out, _ = boot(image, lambda lines: "Raven: boot complete, idling" in lines, 60.0, MACHINES[0],
+                                            os.path.join(LOG_DIR, f"harness_mailbox_icount_{name}_{shift}.qemu"))
+                outs = [l for l in complete_lines(output) if l.startswith("out: ")]
+                if timed_out or outs != expected:
+                    return f"{name} at shift {shift}: printed {outs}, expected {expected}"
+    finally:
+        ICOUNT = saved
+    return None
+
+
 def check_soak_tool():
     """tools/soak.py expands names and prefixes to the tests they name (each once), and counts the failing runs of a test with
     the first reason."""
@@ -2157,6 +2184,8 @@ HARNESS_TESTS = [
                 "forms are verified", check_model_check),
     HarnessTest("harness/coverage_worker_error", "A program that does not compile is named by the sharded coverage tool",
                 check_coverage_worker_error),
+    HarnessTest("harness/mailbox_icount", "The tests that a mailbox interrupt is counted on its core pass under "
+                "QEMU's instruction counter, where a bug in the count fails every time", check_mailbox_icount),
     HarnessTest("harness/icount_schedules", "Under QEMU's instruction counter a schedule-dependent result repeats "
                 "exactly", check_icount_schedules),
     HarnessTest("harness/soak_tool", "tools/soak.py expands prefixes to tests and counts failing runs",
