@@ -256,11 +256,11 @@ domain_turn_address:
     add     x0, x0, :lo12:domain_turn
     ret
 
-// void domain_pool_page_el1(core, d, page): makes page `page` of domain d's pool (on core `core`) a page that only EL1 reaches,
+// void domain_pool_page_kernel_only(core, d, page): makes page `page` of domain d's pool (on core `core`) a page that only EL1 reaches,
 // like the control page: it is where a later actor of the domain keeps its header and mailbox (decision 201). The domain's
 // translations are dropped on every core (as in domain_unmap_devices_of) before this returns, so the domain no longer reaches it.
-    .global domain_pool_page_el1
-domain_pool_page_el1:
+    .global domain_pool_page_kernel_only
+domain_pool_page_kernel_only:
     ldr     x3, =domain_l1
     mov     x4, #(12 << 12)
     madd    x3, x0, x4, x3              // core's tables
@@ -285,7 +285,7 @@ domain_pool_page_el1:
 
 // void domain_reset_pool_map(core, d): puts the pool of domain d (on core `core`) back as it is when the domain is made: every
 // page read/write at EL0 except the control page (page 16), which only EL1 reaches. Pages made EL1-only by
-// domain_pool_page_el1 are ordinary again; the domain's translations are dropped on every core.
+// domain_pool_page_kernel_only are ordinary again; the domain's translations are dropped on every core.
     .global domain_reset_pool_map
 domain_reset_pool_map:
     ldr     x3, =domain_l1
@@ -601,8 +601,8 @@ domain_call_number:                     // u64: the svc number of a REASON_CALL
     and     x0, x0, #0xffff
     ret
 
-    .global domain_saved_x           // u64 domain_saved_x(n): EL0's register xn at the stop (n 0-30)
-domain_saved_x:
+    .global domain_call_arg          // u64 domain_call_arg(n): EL0's register xn at the stop (n 0-30)
+domain_call_arg:
     mrs     x1, tpidr_el1
     add     x1, x1, #T_FRAME
     ldr     x0, [x1, x0, lsl #3]
@@ -613,14 +613,14 @@ image_rodata_end:
     ldr     x0, =__rodata_end
     ret
 
-    .global domain_fault_esr         // u64: ESR_EL1 at the stop
-domain_fault_esr:
+    .global domain_fault_cause       // u64: ESR_EL1 at the stop
+domain_fault_cause:
     mrs     x0, tpidr_el1
     ldr     x0, [x0, #(T_FRAME + F_ESR)]
     ret
 
-    .global domain_fault_far         // u64: FAR_EL1 at the stop (the address of a data or instruction abort)
-domain_fault_far:
+    .global domain_fault_address     // u64: FAR_EL1 at the stop (the address of a data or instruction abort)
+domain_fault_address:
     mrs     x0, tpidr_el1
     ldr     x0, [x0, #(T_FRAME + F_FAR)]
     ret

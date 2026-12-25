@@ -6,13 +6,13 @@
 // expect: 36
 // expect: 79
 
-import assembly: domain_enter, domain_fault_esr, domain_tramp_address, dt_program
+import assembly: domain_enter, domain_fault_cause, domain_tramp_address, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         print_u64(domain_enter(1, dt_program(3), domain_tramp_address(), 99, 0))
-        print_u64(domain_fault_esr() shr 26)
-        print_u64(domain_fault_esr() and 0x7f)
+        print_u64(domain_fault_cause() shr 26)
+        print_u64(domain_fault_cause() and 0x7f)
     }
 }

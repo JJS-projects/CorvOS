@@ -8,15 +8,15 @@
 // expect: 1
 // expect: 0
 
-import assembly: actor_arena_base, domain_enter, domain_fault_esr, domain_fault_far, dt_program
+import assembly: actor_arena_base, domain_enter, domain_fault_cause, domain_fault_address, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         print_u64(domain_enter(1, dt_program(3), actor_arena_base(), 99, 0))
-        print_u64(domain_fault_esr() shr 26)
-        print_u64(domain_fault_esr() and 0x7f)
-        if domain_fault_far() == actor_arena_base() {
+        print_u64(domain_fault_cause() shr 26)
+        print_u64(domain_fault_cause() and 0x7f)
+        if domain_fault_address() == actor_arena_base() {
             print_u64(1)
         } else {
             print_u64(0)

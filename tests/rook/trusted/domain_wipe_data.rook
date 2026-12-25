@@ -8,17 +8,17 @@
 // expect: 0
 // expect: 7
 
-import assembly: domain_enter, domain_pool_base, domain_resume, domain_saved_x, domain_wipe_data, dt_program
+import assembly: domain_enter, domain_pool_base, domain_resume, domain_call_arg, domain_wipe_data, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         pool: u64 = domain_pool_base(1)
         discard domain_enter(1, dt_program(9), pool + 0x8000, 5, 0)
-        print_u64(domain_saved_x(0))
+        print_u64(domain_call_arg(0))
         discard domain_resume(0)
         discard domain_enter(1, dt_program(9), pool + 0x30000, 6, 0)
-        print_u64(domain_saved_x(0))
+        print_u64(domain_call_arg(0))
         discard domain_resume(0)
         store64(pool + 0x10000, 7)
         domain_wipe_data(1)
