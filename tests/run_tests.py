@@ -1592,6 +1592,39 @@ def check_board_macros():
     return None
 
 
+def arch_contract_names(porting_text):
+    """The externs the architecture contract lists (the first column of the tables under "### The externs" in
+    docs/porting.md), each as often as it is listed."""
+    section = porting_text.split("### The externs", 1)[1].split("\n### ", 1)[0]
+    return re.findall(r"^\| `(\w+)\(", section, re.M)
+
+
+def check_arch_contract():
+    """docs/porting.md's architecture contract (decision 226) lists each extern fn of raven/trusted/assembly.rook
+    exactly once, and no other. Checked on a copy of the contract with one row taken out and one doubled."""
+    externs = re.findall(r"^pub extern fn (\w+)\(", open(os.path.join(ROOT, "raven", "trusted", "assembly.rook")).read(),
+                         re.M)
+    text = open(os.path.join(ROOT, "docs", "porting.md")).read()
+
+    def problems(listed):
+        out = []
+        for name in sorted(set(externs) - set(listed)):
+            out.append(f"{name} is not in the contract")
+        for name in sorted(set(listed) - set(externs)):
+            out.append(f"{name} is in the contract but not in assembly.rook")
+        for name in sorted({n for n in listed if listed.count(n) > 1}):
+            out.append(f"{name} is listed twice")
+        return out
+    found = problems(arch_contract_names(text))
+    if found:
+        return "docs/porting.md's architecture contract: " + "; ".join(found)
+    rows = [line for line in text.split("\n") if line.startswith("| `timer_arm(")]
+    broken = text.replace(rows[0] + "\n", "").replace("| `core_id(", "| `core_id(x) |\n| `core_id(", 1)
+    if problems(arch_contract_names(broken)) != ["timer_arm is not in the contract", "core_id is listed twice"]:
+        return f"a contract without timer_arm and with core_id twice was not caught: {problems(arch_contract_names(broken))}"
+    return None
+
+
 def check_image_identity():
     """tools/image-identity.py (decision 220) passes identical images, names one that differs (with the first
     differing line of its assembly) or is missing, lists a new one without failing, and reads its list of images
@@ -2130,6 +2163,8 @@ HARNESS_TESTS = [
                 check_soak_tool),
     HarnessTest("harness/board_numbers", "The board's numbers are written only in raven/trusted/board.rook, not in "
                 "Raven or the compiler, and it gives every fact a board must", check_board_numbers),
+    HarnessTest("harness/arch_contract", "docs/porting.md's architecture contract lists each extern of "
+                "assembly.rook once, and no other", check_arch_contract),
     HarnessTest("harness/board_macros", "The board's interrupt, mailbox and core-release code is in board.inc's "
                 "macros, and no other kernel file names the registers they touch", check_board_macros),
     HarnessTest("harness/board_assembly", "The board's addresses for the assembly are written only in its board.inc, "

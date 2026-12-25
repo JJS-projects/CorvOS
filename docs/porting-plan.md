@@ -11,8 +11,8 @@ rest is derived and open to review. The contract it produces is
 | Phase | What | State |
 |---|---|---|
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
-| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (decision 225) in review |
-| 2 | The architecture contract | not started |
+| 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
+| 2 | The architecture contract | 2.1 (the contract written, decision 226) in review |
 | 3 | A harness that knows about architectures | not started |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
 
@@ -127,6 +127,16 @@ requirement, followed by the AArch64 way of meeting it:
   that announces it; atomic add.
 
 Restate [hardware.md](hardware.md) items 22, 23, 27–29 and 32 the same way.
+
+*Built in 2.1 (decision 226):* a seventh group, "Raven's memory and calls" (the actor
+arena, `call_protected`, the handler table), as none of the six fits them. Seven externs
+are called by nothing (`domain_fault_elr`, `spawn_count` and `core_wait_event`; and
+`domain_actor`, `domain_set_actor`, `domain_wipe` and `rings_waiting`, imported by
+`mailbox.rook` only). They are listed, not removed: removing them is a change of its own.
+Beyond the plan's list of assumptions: user and kernel mode with a system call, per-page
+rights, a wait that cannot miss an interrupt, a per-core timer and shared counter, and
+cache maintenance for devices. `harness/arch_contract` checks that the contract lists
+every extern once.
 
 **2.2** Remove the AArch64 names from Rook code. The assembly behind each renamed
 function stays the same instructions under a new label.
