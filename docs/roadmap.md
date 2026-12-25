@@ -159,6 +159,11 @@ and a domain cannot read another's memory.
 - Write up what was learned against all four claims: security, fault tolerance,
   simplicity, concurrency safety.
 
+## Proposed: a handheld
+
+A battery-powered text device on the ESP32-S31, with a shell, programs written on the device and sync over USB:
+[handheld.md](handheld.md) (decision 230). A proposal; its decisions are the owner's.
+
 ## What next (agreed ranking, milestone 8 and after)
 
 A MoSCoW ranking of the options for the rest of the project, agreed with the owner (2026-11-14). The criterion: does the
