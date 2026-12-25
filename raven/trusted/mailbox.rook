@@ -14,11 +14,11 @@
 // a struct or enum counting as its size (decision 135).
 
 import actors: Sent
-import assembly: atomic_increment, domain_turn_address, domain_pool_page_el1, domain_reset_pool_map, pool_wipe_range, domain_unmap_devices_of, core_block, domain_map_device_of, raven_arena_address, pool_wipe, core_id, core_pause, domain_actor_of, domain_pool_base_of, domain_pools_end, domain_pools_start, domain_set_actor_of, pending_add, pending_load, pending_sub, ring_pending, ring_pop, ring_push, ring_scratch, spawn_next_core, domain_budget_begin, domain_budget_end, domain_wipe_data, domain_call_number, domain_enter, domain_pool_base, domain_report, domain_report_panic, domain_resume, domain_saved_x, image_rodata_end, image_rodata_start, actor_failed, actor_arena_base, actor_arena_limit, call_dispatch, call_protected, handler_table_end, handler_table_start, irq_enable_source, irq_take_pending, rook_budget_panic, timer_arm, timer_disarm
+import assembly: atomic_increment, domain_turn_address, domain_pool_page_kernel_only, domain_reset_pool_map, pool_wipe_range, domain_unmap_devices_of, core_block, domain_map_device_of, raven_arena_address, pool_wipe, core_id, core_pause, domain_actor_of, domain_pool_base_of, domain_pools_end, domain_pools_start, domain_set_actor_of, pending_add, pending_load, pending_sub, ring_pending, ring_pop, ring_push, ring_scratch, spawn_next_core, domain_budget_begin, domain_budget_end, domain_wipe_data, domain_call_number, domain_enter, domain_pool_base, domain_report, domain_report_panic, domain_resume, domain_call_arg, image_rodata_end, image_rodata_start, actor_failed, actor_arena_base, actor_arena_limit, call_dispatch, call_protected, handler_table_end, handler_table_start, irq_enable_source, irq_take_pending, rook_budget_panic, timer_arm, timer_disarm
 import domain_runtime: rt_ring_messages_in, RT_S_GEN, RT_S_FINISHED, RT_FIRST_PAGE, RT_PLACES, RT_RING, RT_RING_SLOTS, RT_SLOT_BYTES, RT_STATE, RT_S_ACTOR, RT_S_CONSUMED, RT_S_DISPATCHER, RT_S_ENDED, RT_S_HELD, rt_block, rt_queue_push
 import board: COUNTER_DEFAULT_HZ, PERIPHERALS_BASE, PERIPHERALS_SIZE
 import hardware: counter_frequency, read_counter
-
+import arch: CALL_RESULT_ADDRESS_ARG, POOL_SHIFT, TURN_RESULT_ARG
 ACTOR_HEADER_WORDS: u64 = 14
 ACTOR_SLOTS: u64 = 16               // messages one mailbox holds (decision 113, g)
 ACTOR_MESSAGE_WORDS: u64 = 8        // payload words in a message
@@ -77,7 +77,7 @@ ACTOR_S_CURRENT_ACTOR: u64 = 1096   // the actor whose handler or `new` is runni
 ACTOR_S_IN_NEW: u64 = 1104          // 1 while that actor's `new` is running
 pub ACTOR_S_LOST: u64 = 1112            // messages lost because the actor they were for failed or ended
 pub ACTOR_S_RESTARTS: u64 = 1120        // actors restarted so far
-// Each core's block (assembly core_block: its domain_tramp page, 4 KB, EL1 only), every byte that has a use (decision 216: two of
+// Each core's block (assembly core_block: its domain_tramp page, 4 KB, kernel only), every byte that has a use (decision 216: two of
 // these were once given twice):
 //     0 to 223      domain.s: Raven's registers, TTBR0s, the domain table's word (T_*), and fault injection at 200 to 223 (below)
 //     224 to 511    domain.s: the registers of a domain that stopped (T_FRAME), with SP_EL1 at 512 while a domain runs
@@ -141,7 +141,7 @@ DOMAIN_PLACES: u64 = 8              // the actors one domain can hold in its lif
 DOMAIN_PAGE: u64 = 4096
 DOMAIN_CONTROL_PAGE: u64 = 16       // the page of the control page of the first place
 DOMAIN_INBOX_PAGE: u64 = 511        // the last page, where the message being handled is copied
-// The page of a place's header (EL1 only), from its start: the arguments of `new` waiting while the domain restarts (DOMAIN_ARGS_SAVE
+// The page of a place's header (kernel only), from its start: the arguments of `new` waiting while the domain restarts (DOMAIN_ARGS_SAVE
 // bytes), the control block of a DMA transfer for the domain (32 bytes, 32-byte aligned, dma.rook: only the first place's page is
 // used for it), then the header and mailbox, which end where the fields start (1264 bytes: from 0xB10). Decision 212.
 DOMAIN_ARGS_SAVE: u64 = 2784
@@ -361,7 +361,7 @@ fn free_domain_now(fd_core: u64, fd_d: u64) {
 }
 
 /// On the domain's own core (decision 211): gives domain `gb_d` back. In this order: what was in its ring and the hold are counted
-/// as over, the peripherals are taken away and the translations dropped on every core, the pages that only EL1 reached are ordinary
+/// as over, the peripherals are taken away and the translations dropped on every core, the pages that only kernel mode reached are ordinary
 /// again, the pool is wiped and marked as wiped; then the domain is free (written with a release, so a core that sees it free sees
 /// the wipe too).
 fn finish_give_back(gb_d: u64) {
@@ -378,10 +378,10 @@ fn finish_give_back(gb_d: u64) {
 }
 
 // ---- several actors in a domain (decision 201) ---------------------------------------------------------------------------------
-// A domain's pool is 2 MB: the guard page, the stack, then pages for its actors. Each actor (a place) takes one page that only EL1
+// A domain's pool is 2 MB: the guard page, the stack, then pages for its actors. Each actor (a place) takes one page that only kernel mode
 // reaches, for its header and mailbox, right before the pages of its fields (an actor's header is just before its fields, as it is
 // in the arena), so a domain cannot reach any actor's header, its own or another's. The first place has the control page, as
-// before; the others make their page EL1-only when they are placed.
+// before; the others make their page kernel-only when they are placed.
 
 /// The table of the places of domain `pt_d` on core `pt_core`.
 fn place_table(pt_core: u64, pt_d: u64) -> u64 {
@@ -427,7 +427,7 @@ fn set_generation(sg_header: u64, sg_generation: u64) {
 /// Is `pr_address`, an address in some domain's pool, the fields of an actor placed in that domain?
 fn place_registered(pr_address: u64) -> bool {
     unsafe {
-        pr_index: u64 = (pr_address - domain_pools_start()) shr 21
+        pr_index: u64 = (pr_address - domain_pools_start()) shr POOL_SHIFT
         pr_table: u64 = place_table(pr_index / DOMAINS, pr_index % DOMAINS + 1)
         looking: loop pr_i: u64 in 0..DOMAIN_PLACES {
             if load64(pr_table + pr_i * 8) == pr_address {
@@ -527,7 +527,7 @@ fn resolve_domain(rd_handle: u64) -> u64 {
     return (rd_core shl 4) or rd_d
 }
 
-/// Gives an actor with `tp_words` words of fields and arguments a place in domain `tp_d` of core `tp_core`: a page that only EL1
+/// Gives an actor with `tp_words` words of fields and arguments a place in domain `tp_d` of core `tp_core`: a page that only kernel mode
 /// reaches, then the pages for its fields. Returns the address of its fields, which is its reference. Its header and mailbox page is
 /// cleared here, once the domain can no longer reach it: it may hold what the domain put there while it was an ordinary page.
 /// Is there room in the domain for an actor of `pf_words` words of fields and arguments: a free place and the pages? (The checks
@@ -578,7 +578,7 @@ fn take_place(tp_core: u64, tp_d: u64, tp_words: u64) -> u64 {
             panic("a domain holds at most 8 actors")
         }
         if tp_control != DOMAIN_CONTROL_PAGE {
-            domain_pool_page_el1(tp_core, tp_d, tp_control)
+            domain_pool_page_kernel_only(tp_core, tp_d, tp_control)
         }
         pool_wipe_range(tp_pool + tp_control * DOMAIN_PAGE, DOMAIN_PAGE)
         tp_fields: u64 = tp_pool + (tp_control + 1) * DOMAIN_PAGE
@@ -591,7 +591,7 @@ fn take_place(tp_core: u64, tp_d: u64, tp_words: u64) -> u64 {
     }
 }
 
-/// Does [`hc_from`, `hc_to`), offsets in the pool of domain `hc_d` of core `hc_core`, touch a page that only EL1 reaches (the header
+/// Does [`hc_from`, `hc_to`), offsets in the pool of domain `hc_d` of core `hc_core`, touch a page that only kernel mode reaches (the header
 /// and mailbox of an actor)? A device told to use it, or a request that Raven reads it for a domain, must not.
 pub fn range_hits_control_page(hc_core: u64, hc_d: u64, hc_from: u64, hc_to: u64) -> bool {
     hc_table: u64 = place_table(hc_core, hc_d)
@@ -611,7 +611,7 @@ pub fn range_hits_control_page(hc_core: u64, hc_d: u64, hc_from: u64, hc_to: u64
 }
 
 // ---- the runtime inside a domain (decision 203) --------------------------------------------------------------------------------
-// The mailboxes of the actors of a domain and the choice of which runs are in the domain (domain_runtime.rook, at EL0); Raven writes the
+// The mailboxes of the actors of a domain and the choice of which runs are in the domain (domain_runtime.rook, in user mode); Raven writes the
 // messages for its actors into a ring in the domain's memory and runs a turn of the domain when it has work. Raven keeps, in the
 // block of the core the domain is on and so out of the domain's reach: how many records it has put in the ring, how many of them it
 // has seen the runtime take, and whether the domain is in its run queue. The runtime's own number of records taken is read as a
@@ -941,7 +941,7 @@ fn run_domain_turn(rt_d: u64) -> u64 {
             rt_reason = service_call(rt_pool)
         }
         if rt_reason == REASON_DONE {
-            return domain_saved_x(0) and 1
+            return domain_call_arg(TURN_RESULT_ARG) and 1
         }
         report_failure(rt_d, rt_reason)
     }
@@ -1017,19 +1017,19 @@ fn run_domain_entry(re_d: u64) {
 /// is on the domain's stack). The result is the reference to the new actor, or 0 if the request is not one a domain may make
 /// (any other domain than its own, a device, a domain that is full, arguments that are not in its pool): the domain fails.
 fn place_from_domain(pf_pool: u64) -> u64 {
-    pf_index: u64 = (pf_pool - domain_pools_start()) shr 21
+    pf_index: u64 = (pf_pool - domain_pools_start()) shr POOL_SHIFT
     pf_core: u64 = pf_index / 3
     pf_d: u64 = pf_index % 3 + 1
     unsafe {
-        pf_fields: u64 = domain_saved_x(0)
-        pf_dispatcher: u64 = domain_saved_x(1)
-        pf_entry: u64 = domain_saved_x(2)
-        pf_args: u64 = domain_saved_x(3)
-        pf_words: u64 = domain_saved_x(4)
-        pf_handle: u64 = domain_saved_x(6)
+        pf_fields: u64 = domain_call_arg(0)
+        pf_dispatcher: u64 = domain_call_arg(1)
+        pf_entry: u64 = domain_call_arg(2)
+        pf_args: u64 = domain_call_arg(3)
+        pf_words: u64 = domain_call_arg(4)
+        pf_handle: u64 = domain_call_arg(6)
         // (every register is the domain's: bounded before any arithmetic, so no number it chooses can overflow here and panic
         // Raven, decision 208)
-        if domain_saved_x(5) != 0 or pf_fields > 4096 or pf_words > DOMAIN_ARGS_SAVE / 8 {
+        if domain_call_arg(5) != 0 or pf_fields > 4096 or pf_words > DOMAIN_ARGS_SAVE / 8 {
             return 0
         }
         if pf_words > 0 and not pool_readable(pf_pool, pf_args, pf_words * 8) {
@@ -1474,7 +1474,7 @@ fn wipe_domain(rt_who: u64) {
         rt_header: u64 = rt_who - ACTOR_BEFORE_FIELDS
         rt_kept: u64 = load64(rt_header + ACTOR_H_ARGS)
         rt_words: u64 = load64(rt_header + ACTOR_H_ARGS_WORDS)
-        // (the arguments wait at the start of the actor's own header page, which only EL1 reaches and the wipe leaves alone, as in
+        // (the arguments wait at the start of the actor's own header page, which only kernel mode reaches and the wipe leaves alone, as in
         // `restart_domain`: up to DOMAIN_ARGS_SAVE bytes. Until decision 212 they waited in an 8-word buffer of Raven's arena, and
         // more than 8 words overwrote what lies after it, among it the registers `call_protected` saves)
         rt_scratch: u64 = rt_who - DOMAIN_PAGE
@@ -1538,7 +1538,7 @@ fn restart_actor(rt_who: u64) -> bool {
 
 /// A domain with several actors fails and restarts as a unit (decision 201): each actor that has not ended is prepared (its children
 /// end, its watches go, its mailbox is emptied, its fields cleared), the arguments of their `new` are put aside in the pages that only
-/// EL1 reaches, the stack and the data are wiped (everything but those pages), the arguments are put back and each `new` runs again
+/// kernel mode reaches, the stack and the data are wiped (everything but those pages), the arguments are put back and each `new` runs again
 /// in the order the actors were placed, so every reference stays valid. A `new` that fails ends its actor (a restart that fails would
 /// repeat for ever) and the others go on. Returns whether `rd_who`, the actor whose handler failed, has ended.
 fn restart_domain(rd_who: u64) -> bool {
@@ -1566,7 +1566,7 @@ fn restart_domain(rd_who: u64) -> bool {
                 }
             }
         }
-        // the stack, then the data, page by page except the pages that only EL1 reaches
+        // the stack, then the data, page by page except the pages that only kernel mode reaches
         pool_wipe_range(rd_pool + 0x1000, 0xF000)
         mut rd_from: u64 = rd_pool + DOMAIN_FIELDS
         wiping: loop rd_k: u64 in 0..DOMAIN_PLACES {
@@ -2411,7 +2411,7 @@ pub fn deliver_timers() {
 }
 
 // ---- protection domains (decision 175) --------------------------------------------------------
-// An actor in a domain runs at EL0 (domain.s). Raven never trusts what it finds in a domain's memory: every
+// An actor in a domain runs in user mode (domain.s). Raven never trusts what it finds in a domain's memory: every
 // address a request names is checked to be inside the pool, in the part the domain may use, before Raven
 // reads or writes it, and a target must be an actor Raven made.
 
@@ -2447,7 +2447,7 @@ fn free_domain(dm_core: u64) -> u64 {
 }
 
 /// Runs a handler (or an actor's start stub) of `dm_actor`: protected in Raven's domain, in its own domain at
-/// EL0 otherwise. 0 if it finished, 1 if it failed (and Raven has said so).
+/// user mode otherwise. 0 if it finished, 1 if it failed (and Raven has said so).
 fn invoke(dm_dispatcher: u64, dm_actor: u64, dm_handler: u64, dm_payload: u64) -> u64 {
     dm_domain: u64 = domain_of(dm_actor)
     if dm_domain == 0 {
@@ -2458,7 +2458,7 @@ fn invoke(dm_dispatcher: u64, dm_actor: u64, dm_handler: u64, dm_payload: u64) -
     return run_in_domain(dm_domain, dm_dispatcher, dm_actor, dm_handler, dm_payload)
 }
 
-/// Runs the dispatcher of an actor in domain `dm_d` at EL0 on a message, and does what the domain asks
+/// Runs the dispatcher of an actor in domain `dm_d` in user mode on a message, and does what the domain asks
 /// until it finishes or fails. A message is copied into the domain's last page first (the copy that
 /// makes a send to another domain safe); a payload that is already in the pool (the arguments of `new`) is not.
 fn run_in_domain(dm_d: u64, dm_dispatcher: u64, dm_actor: u64, dm_handler: u64, dm_payload: u64) -> u64 {
@@ -2524,10 +2524,10 @@ fn service_call(dm_pool: u64) -> u64 {
     dm_number: u64 = domain_call_number()
     unsafe {
         if dm_number == SVC_SEND or dm_number == SVC_SEND_RELIABLE {
-            dm_target: u64 = domain_saved_x(0)
-            dm_handler: u64 = domain_saved_x(1)
-            dm_payload: u64 = domain_saved_x(2)
-            dm_words: u64 = domain_saved_x(3)
+            dm_target: u64 = domain_call_arg(0)
+            dm_handler: u64 = domain_call_arg(1)
+            dm_payload: u64 = domain_call_arg(2)
+            dm_words: u64 = domain_call_arg(3)
             if dm_words > ACTOR_MESSAGE_WORDS {
                 return REASON_BAD
             }
@@ -2544,7 +2544,7 @@ fn service_call(dm_pool: u64) -> u64 {
                 send_impl(dm_target, dm_handler, dm_payload, dm_words)
                 return domain_resume(0)
             }
-            dm_result: u64 = domain_saved_x(8)          // where a struct result goes
+            dm_result: u64 = domain_call_arg(CALL_RESULT_ADDRESS_ARG)          // where a struct result goes
             if not pool_readable(dm_pool, dm_result, 8) {
                 return REASON_BAD
             }
@@ -2565,32 +2565,32 @@ fn service_call(dm_pool: u64) -> u64 {
             return domain_resume(dm_placed)
         }
         if dm_number == SVC_TIMER {
-            dm_t_target: u64 = domain_saved_x(0)
-            dm_t_handler: u64 = domain_saved_x(1)
-            if not valid_actor(dm_t_target and REF_ADDRESS_MASK) or domain_saved_x(2) > TIMER_MAX_MS {
+            dm_t_target: u64 = domain_call_arg(0)
+            dm_t_handler: u64 = domain_call_arg(1)
+            if not valid_actor(dm_t_target and REF_ADDRESS_MASK) or domain_call_arg(2) > TIMER_MAX_MS {
                 return REASON_BAD
             }
             if is_current(dm_t_target) and not valid_handler(dm_t_target and REF_ADDRESS_MASK, dm_t_handler) {
                 return REASON_BAD
             }
-            return domain_resume(timer_after_impl(dm_t_target, dm_t_handler, domain_saved_x(2), domain_saved_x(3)))
+            return domain_resume(timer_after_impl(dm_t_target, dm_t_handler, domain_call_arg(2), domain_call_arg(3)))
         }
         if dm_number == SVC_SELF {
-            dm_who: u64 = domain_saved_x(0)
+            dm_who: u64 = domain_call_arg(0)
             if dm_who < dm_pool or dm_who >= dm_pool + DOMAIN_POOL_BYTES or not place_registered(dm_who) {
                 return REASON_BAD               // a domain's `self` is one of the actors placed in it (its runtime knows which runs)
             }
             return domain_resume(self_impl(dm_who))
         }
         if dm_number == SVC_PANIC {
-            dm_message: u64 = domain_saved_x(0)
-            dm_message_length: u64 = domain_saved_x(1)
-            dm_file: u64 = domain_saved_x(2)
-            dm_file_length: u64 = domain_saved_x(3)
+            dm_message: u64 = domain_call_arg(0)
+            dm_message_length: u64 = domain_call_arg(1)
+            dm_file: u64 = domain_call_arg(2)
+            dm_file_length: u64 = domain_call_arg(3)
             if not constant_ok(dm_message, dm_message_length) or not constant_ok(dm_file, dm_file_length) {
                 return REASON_BAD
             }
-            domain_report_panic(dm_message, dm_message_length, dm_file, dm_file_length, domain_saved_x(4))
+            domain_report_panic(dm_message, dm_message_length, dm_file, dm_file_length, domain_call_arg(4))
             return REASON_REPORTED
         }
     }
@@ -2615,7 +2615,7 @@ fn pool_readable(dm_pool: u64, dm_address: u64, dm_bytes: u64) -> bool {
         return false
     }
     unsafe {
-        dm_index: u64 = (dm_pool - domain_pools_start()) shr 21
+        dm_index: u64 = (dm_pool - domain_pools_start()) shr POOL_SHIFT
         // (not the pages of an actor's header and mailbox, which only Raven reaches: a request that names one is a bad request)
         return not range_hits_control_page(dm_index / DOMAINS, dm_index % DOMAINS + 1, dm_start, dm_end)
     }
@@ -2642,7 +2642,7 @@ fn valid_actor(dm_target: u64) -> bool {
             // (an address that is, or was once, the start of an actor's fields in that domain; whether an actor is there now is
             // `is_current`'s question, so a reference to an actor that has gone is refused softly, and an address where there never was
             // one is a request that fails the domain)
-            dm_index: u64 = (dm_target - domain_pools_start()) shr 21
+            dm_index: u64 = (dm_target - domain_pools_start()) shr POOL_SHIFT
             dm_there: u64 = domain_pool_base_of(dm_index / DOMAINS, dm_index % DOMAINS + 1)
             dm_in: u64 = dm_target - dm_there
             if dm_target % DOMAIN_PAGE != 0 or dm_in < DOMAIN_FIELDS or dm_in >= DOMAIN_INBOX {

@@ -4,12 +4,12 @@
 // expect: 1
 // expect: 0
 
-import assembly: domain_enter, domain_fault_esr, dt_program
+import assembly: domain_enter, domain_fault_cause, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         print_u64(domain_enter(1, dt_program(6), 0, 0, 0))
-        print_u64(domain_fault_esr() shr 26)
+        print_u64(domain_fault_cause() shr 26)
     }
 }

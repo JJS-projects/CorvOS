@@ -7,15 +7,15 @@
 // expect: 71
 // expect: 1
 
-import assembly: domain_enter, domain_fault_esr, domain_fault_far, domain_pool_base, dt_program
+import assembly: domain_enter, domain_fault_cause, domain_fault_address, domain_pool_base, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         print_u64(domain_enter(1, dt_program(8), 1, 2, 0))
-        print_u64(domain_fault_esr() shr 26)
-        print_u64(domain_fault_esr() and 0x7f)
-        far: u64 = domain_fault_far()
+        print_u64(domain_fault_cause() shr 26)
+        print_u64(domain_fault_cause() and 0x7f)
+        far: u64 = domain_fault_address()
         if far >= domain_pool_base(1) and far < domain_pool_base(1) + 4096 {
             print_u64(1)
         } else {

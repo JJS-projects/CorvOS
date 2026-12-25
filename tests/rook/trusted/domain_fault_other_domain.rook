@@ -6,15 +6,15 @@
 // expect: 70
 // expect: 0
 
-import assembly: domain_enter, domain_fault_esr, domain_pool_base, dt_program
+import assembly: domain_enter, domain_fault_cause, domain_pool_base, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         address: u64 = domain_pool_base(2) + 0x20000
         print_u64(domain_enter(1, dt_program(3), address, 99, 0))
-        print_u64(domain_fault_esr() shr 26)
-        print_u64(domain_fault_esr() and 0x7f)
+        print_u64(domain_fault_cause() shr 26)
+        print_u64(domain_fault_cause() and 0x7f)
         print_u64(load64(address))
     }
 }

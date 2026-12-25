@@ -86,8 +86,17 @@ decision 222; its code, as macros, in 1.3, decision 225). The facts a board supp
 ## The architecture contract
 
 *Written in phase 2.1 (decision 226).* What `kernel/arch/$(ARCH)/` supplies, and what Raven
-assumes of the instruction set. The names that still say AArch64 (`domain_saved_x`, the
-`domain_fault_*` calls, `domain_pool_page_el1`, `shr 21`) are renamed in 2.2.
+assumes of the instruction set. Raven's Rook code names no AArch64 register or mode: the
+architecture's numbers it needs are in `raven/trusted/arch.rook` (2.2, decision 229), which a
+port replaces:
+
+| Name | What it is | AArch64 |
+|---|---|---|
+| `CALL_RESULT_ADDRESS_ARG` | the domain register `domain_call_arg` reads for a struct result's address | 8 (`x8`) |
+| `TURN_RESULT_ARG` | the domain register that holds what a turn returned | 0 (`x0`) |
+| `POOL_SHIFT` | from an offset in the pools to a pool's number (2 MB pools) | 21 |
+
+`harness/arch_names` fails if a Rook file of Raven's says EL0 or EL1, or writes `shr 21`.
 
 ### The externs
 
@@ -125,9 +134,9 @@ Running code in a protection domain (user mode, its own address space) and getti
 | `domain_enter(d, entry, a0, a1, a2) -> u64` | runs `entry` in user mode in domain `d` (1 to 3) of this core, with `a0` to `a2` as its first arguments, every other register zero, and a return address that ends the turn; returns why it stopped: 0 returned, 1 faulted, 2 budget ran out, 3 a call to Raven | `mailbox.rook` |
 | `domain_resume(result) -> u64` | continues a domain stopped by a call, with `result` as the call's value; returns as `domain_enter` | `mailbox.rook` |
 | `domain_call_number() -> u64` | which call a domain made (its system-call number) | `mailbox.rook` |
-| `domain_saved_x(n) -> u64` | the domain's register `n` at the stop: its arguments (0 to 3), a struct result's address (8) and a turn's result (0). AArch64 name: `domain_call_arg`, `domain_call_result_address` and `domain_turn_result` in 2.2 | `mailbox.rook` |
-| `domain_fault_esr() -> u64` | why the domain faulted (the architecture's cause word). AArch64 name: `domain_fault_cause` in 2.2 | tests only (`trusted/domain_fault_*`, `domain_no_exec_data`) |
-| `domain_fault_far() -> u64` | the address that faulted. AArch64 name: `domain_fault_address` in 2.2 | tests only (`trusted/domain_fault_raven_memory`, `domain_stack_overflow`) |
+| `domain_call_arg(n) -> u64` | the domain's register `n` at the stop: its arguments from 0, a struct result's address (`CALL_RESULT_ADDRESS_ARG`) and a turn's result (`TURN_RESULT_ARG`) | `mailbox.rook` |
+| `domain_fault_cause() -> u64` | why the domain faulted (the architecture's cause word; AArch64: `ESR_EL1`) | tests only (`trusted/domain_fault_*`, `domain_no_exec_data`) |
+| `domain_fault_address() -> u64` | the address that faulted (AArch64: `FAR_EL1`) | tests only (`trusted/domain_fault_raven_memory`, `domain_stack_overflow`) |
 | `domain_timed_out() -> u64` | 1 once the budget has expired while Raven was serving the domain | tests only (`trusted/domain_timeout_*`) |
 | `domain_budget_begin()` | from here, a budget that expires while Raven serves the domain (or before it is entered) is noted, and the next `domain_enter` or `domain_resume` stops it with 2, instead of being the overrun of a protected call | `mailbox.rook` |
 | `domain_budget_end()` | ends that | `mailbox.rook` |
@@ -154,7 +163,7 @@ Each core's domains: their 2 MB pools, which pages a domain reaches, and Raven's
 | `pool_wipe_range(start, bytes)` | zeroes `bytes` (a multiple of 16) from `start` | `mailbox.rook` |
 | `domain_map_device_of(core, d, address) -> u64` | maps the 4 KB device page at `address` into the domain, read/write in user mode, as device memory, at the same address; 0, or 1 not a device address, 2 the domain has pages in another 2 MB block | `mailbox.rook` |
 | `domain_unmap_devices_of(core, d)` | takes every device page away from the domain, and drops its translations on every core before returning | `mailbox.rook` |
-| `domain_pool_page_el1(core, d, page)` | makes page `page` of the pool kernel-only (a later actor's header and mailbox), dropping the domain's translations on every core before returning. AArch64 name: `domain_pool_page_kernel_only` in 2.2 | `mailbox.rook` |
+| `domain_pool_page_kernel_only(core, d, page)` | makes page `page` of the pool kernel-only (a later actor's header and mailbox), dropping the domain's translations on every core before returning | `mailbox.rook` |
 | `domain_reset_pool_map(core, d)` | puts the pool's map back as made: every page user read/write but the control page; drops the translations on every core | `mailbox.rook` |
 
 #### Cores
@@ -216,11 +225,11 @@ depends on it today is named, so a port knows what to check.
 | Requirement | Why Raven needs it | AArch64 |
 |---|---|---|
 | 64-bit words and addresses, little-endian | every handle, reference and record is 64-bit words; byte layouts (`Bytes`, the records' payloads, `core_block`) are read in either size | AArch64 is 64-bit; Raven runs little-endian (`SCTLR_EL1.EE` = 0, the reset value) |
-| 4 KB pages, and 2 MB blocks naturally aligned | a domain's pool is 2 MB, mapped by one table of 512 pages; Rook finds a pool from an address by `shr 21` (`shr POOL_SHIFT` in 2.2); a domain gets its device pages from one 2 MB block | the 4 KB granule: a level-3 table maps 2 MB, a level-2 entry is a 2 MB block |
-| At least 8 argument registers, one more for a struct result's address, and a preserved set | Rook has at most 8 parameters, all passed in registers, and a struct result's address in the next (`domain_saved_x(8)`); `call_protected` saves and restores the preserved registers to abandon a call | AAPCS64: `x0`-`x7` arguments, `x8` a struct result, `x19`-`x28` preserved, `x29` frame, `x30` link |
-| User mode and kernel mode, with a system call that saves the user's registers | a domain runs in user mode and calls Raven; Raven reads its arguments and answers (`domain_call_number`, `domain_saved_x`, `domain_resume`) | EL0 and EL1; `svc` traps to EL1, which saves the registers in the core's block |
+| 4 KB pages, and 2 MB blocks naturally aligned | a domain's pool is 2 MB, mapped by one table of 512 pages; Rook finds a pool from an address by `shr POOL_SHIFT`; a domain gets its device pages from one 2 MB block | the 4 KB granule: a level-3 table maps 2 MB, a level-2 entry is a 2 MB block |
+| At least 8 argument registers, one more for a struct result's address, and a preserved set | Rook has at most 8 parameters, all passed in registers, and a struct result's address in the next (`CALL_RESULT_ADDRESS_ARG`); `call_protected` saves and restores the preserved registers to abandon a call | AAPCS64: `x0`-`x7` arguments, `x8` a struct result, `x19`-`x28` preserved, `x29` frame, `x30` link |
+| User mode and kernel mode, with a system call that saves the user's registers | a domain runs in user mode and calls Raven; Raven reads its arguments and answers (`domain_call_number`, `domain_call_arg`, `domain_resume`) | EL0 and EL1; `svc` traps to EL1, which saves the registers in the core's block |
 | Per-page rights: user read/write, kernel only, never executed, device | the control page and actors' headers are kernel-only in a domain's pool; data is never executed; device pages are mapped for drivers | the L3 descriptors' AP, PXN/UXN and AttrIndx bits (`domain.s`) |
-| A domain switch leaves no stale translation, and a change to a live domain's map is complete on every core before Raven goes on | a page taken from a domain (`domain_unmap_devices_of`, `domain_pool_page_el1`, `domain_reset_pool_map`) must not stay reachable through a translation a core kept. Address-space tags are not required (RISC-V may have none): a port without them flushes on each switch | each domain has an ASID (its number); a change is followed by `dsb ishst; tlbi aside1is; dsb ish; isb` |
+| A domain switch leaves no stale translation, and a change to a live domain's map is complete on every core before Raven goes on | a page taken from a domain (`domain_unmap_devices_of`, `domain_pool_page_kernel_only`, `domain_reset_pool_map`) must not stay reachable through a translation a core kept. Address-space tags are not required (RISC-V may have none): a port without them flushes on each switch | each domain has an ASID (its number); a change is followed by `dsb ishst; tlbi aside1is; dsb ish; isb` |
 | A ring's slot is visible to the reader before its tail | `ring_pop` reads the tail and then the slot; a reader must not see a tail past a slot not yet written | `stlr` of the tail, `ldar` by the reader |
 | A domain's state is written with a release and read with an acquire | a core that sees a domain free must see its wipe done (decision 211) | `stlr` / `ldar` (`domain_set_actor_of`, `domain_actor_of`) |
 | A ring record is visible before the interrupt that announces it | otherwise the reader wakes, finds nothing, and sleeps until the backstop (hardware.md item 32) | `dsb st` before the mailbox write in `ring_push` |

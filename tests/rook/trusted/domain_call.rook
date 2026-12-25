@@ -6,14 +6,14 @@
 // expect: 18
 // expect: 0
 
-import assembly: domain_call_number, domain_enter, domain_resume, domain_saved_x, dt_program
+import assembly: domain_call_number, domain_enter, domain_resume, domain_call_arg, dt_program
 import print: print_u64
 
 fn test_main() {
     unsafe {
         print_u64(domain_enter(1, dt_program(1), 5, 6, 7))
         print_u64(domain_call_number())
-        print_u64(domain_saved_x(0))
+        print_u64(domain_call_arg(0))
         print_u64(domain_resume(0))
     }
 }

@@ -18,19 +18,21 @@ pub extern fn call_protected(dispatcher: u64, target: u64, handler: u64, payload
 /// page of constants. For tests.
 pub extern fn image_rodata_start() -> u64
 
-/// Protection domains (kernel/arch/aarch64/domain.s, decision 174). `domain_enter` runs `entry` at EL0 in
+/// Protection domains (kernel/arch/aarch64/domain.s, decision 174). `domain_enter` runs `entry` in user mode in
 /// domain `d` (1 to 3) with a0 to a2 in x0 to x2, and returns why it stopped: 0 the handler returned, 1 it
 /// faulted, 2 the time budget ran out, 3 it asked for something with `svc` (see `domain_call_number` and
-/// `domain_saved_x`; `domain_resume` continues it with an answer). The fault calls say what happened.
+/// `domain_call_arg`; `domain_resume` continues it with an answer). The fault calls say what happened.
+/// `domain_call_arg(n)` is the domain's register n at the stop: its arguments from 0, and the registers that `arch`
+/// names (a struct result's address, a turn's result).
 pub extern fn domain_enter(d: u64, entry: u64, a0: u64, a1: u64, a2: u64) -> u64
 pub extern fn domain_resume(result: u64) -> u64
 pub extern fn domain_timed_out() -> u64
 pub extern fn domain_budget_begin()
 pub extern fn domain_budget_end()
 pub extern fn domain_call_number() -> u64
-pub extern fn domain_saved_x(n: u64) -> u64
-pub extern fn domain_fault_esr() -> u64
-pub extern fn domain_fault_far() -> u64
+pub extern fn domain_call_arg(n: u64) -> u64
+pub extern fn domain_fault_cause() -> u64
+pub extern fn domain_fault_address() -> u64
 pub extern fn domain_pool_base(d: u64) -> u64
 pub extern fn image_rodata_end() -> u64
 pub extern fn domain_report(message: Bytes)
@@ -74,7 +76,7 @@ pub extern fn domain_pool_base_of(core: u64, d: u64) -> u64
 pub extern fn pool_wipe(base: u64)
 pub extern fn pool_wipe_range(start: u64, bytes: u64)
 pub extern fn domain_unmap_devices_of(core: u64, d: u64)
-pub extern fn domain_pool_page_el1(core: u64, d: u64, page: u64)
+pub extern fn domain_pool_page_kernel_only(core: u64, d: u64, page: u64)
 pub extern fn domain_turn_address() -> u64
 pub extern fn domain_reset_pool_map(core: u64, d: u64)
 pub extern fn domain_map_device_of(core: u64, d: u64, address: u64) -> u64

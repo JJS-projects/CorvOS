@@ -1,4 +1,4 @@
-// The actors' runtime inside a protection domain (decision 203). It runs at EL0, in the domain: the part of Raven that used to keep
+// The actors' runtime inside a protection domain (decision 203). It runs in user mode, in the domain: the part of Raven that used to keep
 // the mailboxes of the actors of a domain and choose which one runs is here, in the domain's own memory, and Raven keeps only the
 // ring through which messages reach the domain, the actors' headers (in pages the domain cannot reach) and the domain's place in
 // its run queue. A bug in this code, or in a handler, can only fail the domain: it restarts as a unit.
@@ -55,7 +55,7 @@ pub fn rt_block(rb_pool: u64, rb_place: u64) -> u64 {
 }
 
 /// Puts place `rq_place` at the end of the run queue (it has a message and is not in the queue). A full queue cannot be: each place
-/// is in it at most once, and there are at most RT_PLACES. Raven calls this too, at EL1 (`runtime_release`), on words the domain can
+/// is in it at most once, and there are at most RT_PLACES. Raven calls this too, in kernel mode (`runtime_release`), on words the domain can
 /// write: the start is reduced before it is added to, so no value of them overflows (decision 208).
 pub fn rt_queue_push(rq_pool: u64, rq_place: u64) {
     unsafe {
@@ -71,7 +71,7 @@ pub fn rt_queue_push(rq_pool: u64, rq_place: u64) {
 }
 
 /// How many of the messages waiting in the mailbox of place `rm_place` came through the ring, so that Raven counted them: those
-/// without RT_FAST_FLAG (decision 210). Raven calls this at EL1 on the domain's own words: the count is capped at the mailbox's size
+/// without RT_FAST_FLAG (decision 210). Raven calls this in kernel mode on the domain's own words: the count is capped at the mailbox's size
 /// and the start reduced before use (decision 208).
 pub fn rt_ring_messages_in(rm_pool: u64, rm_place: u64) -> u64 {
     mut rm_found: u64 = 0

@@ -7,7 +7,7 @@
 // expect: 0
 // expect: 1234
 
-import assembly: domain_call_number, domain_enter, domain_pool_base, domain_resume, domain_saved_x, dt_program
+import assembly: domain_call_number, domain_enter, domain_pool_base, domain_resume, domain_call_arg, dt_program
 import print: print_u64
 
 fn test_main() {
@@ -15,7 +15,7 @@ fn test_main() {
         address: u64 = domain_pool_base(1) + 0x30000
         print_u64(domain_enter(1, dt_program(9), address, 1234, 0))
         print_u64(domain_call_number())
-        print_u64(domain_saved_x(0))
+        print_u64(domain_call_arg(0))
         print_u64(domain_resume(0))
         print_u64(load64(address))
     }

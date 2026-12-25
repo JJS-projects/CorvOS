@@ -1652,6 +1652,37 @@ def check_arch_contract():
     return None
 
 
+def arch_name_uses(raven_dir=os.path.join(ROOT, "raven")):
+    """`file:line: what` for each AArch64 mode named in a Rook file of Raven's (EL0 or EL1 as a word: a register name
+    such as SCTLR_EL1 is not one), and each pool shift written as `shr 21` instead of POOL_SHIFT (decision 229)."""
+    uses = []
+    for path in sorted(glob.glob(os.path.join(raven_dir, "**", "*.rook"), recursive=True)):
+        for number, line in enumerate(open(path), 1):
+            for what in re.findall(r"\bEL[01]\b", line) + re.findall(r"\bshr\s+21\b", line):
+                uses.append(f"{os.path.relpath(path, ROOT)}:{number}: {what}")
+    return uses
+
+
+def check_arch_names():
+    """Raven's Rook code names no AArch64 mode and takes the pool shift from arch.rook (decision 229): checked on the
+    tree, and on a copy of raven/ with `EL1` put back in a comment and `shr 21` in mailbox.rook."""
+    import shutil
+    import tempfile
+    uses = arch_name_uses()
+    if uses:
+        return "an AArch64 name in Raven's Rook code: " + "; ".join(uses)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "raven")
+        shutil.copytree(os.path.join(ROOT, "raven"), copy)
+        path = os.path.join(copy, "trusted", "mailbox.rook")
+        text = open(path).read().replace(") shr POOL_SHIFT", ") shr 21", 1)
+        open(path, "w").write(text + "// only EL1 reaches it\n")
+        uses = arch_name_uses(copy)
+        if len(uses) != 2 or not any("shr 21" in u for u in uses) or not any("EL1" in u for u in uses):
+            return f"an EL1 and a `shr 21` put back into mailbox.rook were not both found: {uses}"
+    return None
+
+
 def check_image_identity():
     """tools/image-identity.py (decision 220) passes identical images, names one that differs (with the first
     differing line of its assembly) or is missing, lists a new one without failing, and reads its list of images
@@ -2192,6 +2223,8 @@ HARNESS_TESTS = [
                 check_soak_tool),
     HarnessTest("harness/board_numbers", "The board's numbers are written only in raven/trusted/board.rook, not in "
                 "Raven or the compiler, and it gives every fact a board must", check_board_numbers),
+    HarnessTest("harness/arch_names", "Raven's Rook code names no AArch64 mode (EL0, EL1) and takes the pool "
+                "shift from arch.rook", check_arch_names),
     HarnessTest("harness/arch_contract", "docs/porting.md's architecture contract lists each extern of "
                 "assembly.rook once, and no other", check_arch_contract),
     HarnessTest("harness/board_macros", "The board's interrupt, mailbox and core-release code is in board.inc's "

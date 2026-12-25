@@ -97,7 +97,7 @@ fn dma_copy(dc_owner: u64, dc_channel: Mmio, dc_enable: Mmio, dc_number: u64, dc
     }
     unsafe {
         dc_block: u64 = dc_to - dc_dst + DOMAIN_DMA_BLOCK       // the pool's base + the control block's offset: in the first place's
-                                                                // EL1-only page, after the arguments a restart keeps there (decision 212)
+                                                                // kernel-only page, after the arguments a restart keeps there (decision 212)
         store32(dc_block, DMA_TI_COPY wrap u32)
         store32(dc_block + 4, (DMA_BUS_ALIAS + dc_from) wrap u32)
         store32(dc_block + 8, (DMA_BUS_ALIAS + dc_to) wrap u32)

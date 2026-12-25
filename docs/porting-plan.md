@@ -12,7 +12,7 @@ rest is derived and open to review. The contract it produces is
 |---|---|---|
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
-| 2 | The architecture contract | 2.1 (the contract written, decision 226) in review |
+| 2 | The architecture contract | 2.1 (the contract written, decision 226) merged; 2.2 (the AArch64 names out of Rook code, decision 229) in review |
 | 3 | A harness that knows about architectures | not started |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
 
@@ -151,6 +151,14 @@ function stays the same instructions under a new label.
 | `domain_pool_page_el1` | `domain_pool_page_kernel_only` |
 | `shr 21` | `shr POOL_SHIFT`, in a small `raven/trusted/arch.rook` |
 | "EL0", "EL1" in Rook-facing names and comments | "user mode", "kernel mode" |
+
+*Settled by the owner (decision 229, option B):* the struct result's address and a turn's
+result are read with `domain_call_arg(CALL_RESULT_ADDRESS_ARG)` and
+`domain_call_arg(TURN_RESULT_ARG)`, the register numbers named in `arch.rook`, instead of
+two new externs: Rook constants are immediates, so every image stays byte-identical, and the
+contract stays at one way to read a domain's registers. Register names (`SCTLR_EL1`,
+`SP_EL1`) stay in comments that describe the assembly. `harness/arch_names` keeps EL0, EL1
+and `shr 21` out of Raven's Rook files.
 
 ## Phase 3: a harness that knows about architectures (1–2 PRs)
 

@@ -1,0 +1,14 @@
+// What Raven's Rook code knows of the architecture it runs on: AArch64's numbers (decision 229, porting plan 2.2;
+// docs/porting.md, the architecture contract). A port gives the same names its own values; nothing else in Raven's Rook
+// code may depend on the instruction set.
+
+/// A domain's register that holds the address a struct result of its call goes to, for `domain_call_arg` (AArch64: x8,
+/// the indirect-result register of AAPCS64).
+pub CALL_RESULT_ADDRESS_ARG: u64 = 8
+
+/// A domain's register that holds what its turn returned, for `domain_call_arg` (AArch64: x0).
+pub TURN_RESULT_ARG: u64 = 0
+
+/// A domain's pool is 2 MB, naturally aligned: the shift from an offset in the pools to a pool's number (the 4 KB granule's
+/// level-2 block).
+pub POOL_SHIFT: u64 = 21
