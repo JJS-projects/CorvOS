@@ -132,7 +132,8 @@ Restate [hardware.md](hardware.md) items 22, 23, 27–29 and 32 the same way.
 arena, `call_protected`, the handler table), as none of the six fits them. Seven externs
 are called by nothing (`domain_fault_elr`, `spawn_count` and `core_wait_event`; and
 `domain_actor`, `domain_set_actor`, `domain_wipe` and `rings_waiting`, imported by
-`mailbox.rook` only). They are listed, not removed: removing them is a change of its own.
+`mailbox.rook` only). They were listed, not removed, and then removed on their own (decision
+228, the owner's choice): 61 externs remain.
 Beyond the plan's list of assumptions: user and kernel mode with a system call, per-page
 rights, a wait that cannot miss an interrupt, a per-core timer and shared counter, and
 cache maintenance for devices. `harness/arch_contract` checks that the contract lists
@@ -146,7 +147,7 @@ function stays the same instructions under a new label.
 | `domain_saved_x(i)` (arguments) | `domain_call_arg(i)` |
 | `domain_saved_x(8)` (struct result) | `domain_call_result_address()` |
 | `domain_saved_x(0) and 1` (a turn's result) | `domain_turn_result()` |
-| `domain_fault_esr`, `domain_fault_far`, `domain_fault_elr` | `domain_fault_cause`, `domain_fault_address`, `domain_fault_pc` |
+| `domain_fault_esr`, `domain_fault_far` | `domain_fault_cause`, `domain_fault_address` (`domain_fault_elr` was removed, unused: decision 228) |
 | `domain_pool_page_el1` | `domain_pool_page_kernel_only` |
 | `shr 21` | `shr POOL_SHIFT`, in a small `raven/trusted/arch.rook` |
 | "EL0", "EL1" in Rook-facing names and comments | "user mode", "kernel mode" |

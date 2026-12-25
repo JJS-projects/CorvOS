@@ -91,13 +91,12 @@ assumes of the instruction set. The names that still say AArch64 (`domain_saved_
 
 ### The externs
 
-Each of the 68 `extern fn`s of `raven/trusted/assembly.rook`, by group, with its
+Each of the 61 `extern fn`s of `raven/trusted/assembly.rook`, by group, with its
 contract and its callers. A port supplies every one with this contract; the AArch64
 assembly that meets it is named in `assembly.rook`. Callers are files in `raven/`, or
-"tests only" (the trusted tests under `tests/rook/trusted/`). Seven are called by nothing:
-three are not even imported (**none**), and four are imported by `mailbox.rook` and never
-called ("imported only"). Once they are removed a port need not supply them; they are kept
-for now because removing them is a change of its own, not part of writing the contract. `harness/arch_contract` fails if these tables and `assembly.rook` disagree.
+"tests only" (the trusted tests under `tests/rook/trusted/`). Seven that nothing called were
+removed (decision 228): `domain_fault_elr`, `spawn_count`, `core_wait_event`,
+`domain_actor`, `domain_set_actor`, `domain_wipe` and `rings_waiting`. `harness/arch_contract` fails if these tables and `assembly.rook` disagree.
 
 #### Raven's memory and calls
 
@@ -129,7 +128,6 @@ Running code in a protection domain (user mode, its own address space) and getti
 | `domain_saved_x(n) -> u64` | the domain's register `n` at the stop: its arguments (0 to 3), a struct result's address (8) and a turn's result (0). AArch64 name: `domain_call_arg`, `domain_call_result_address` and `domain_turn_result` in 2.2 | `mailbox.rook` |
 | `domain_fault_esr() -> u64` | why the domain faulted (the architecture's cause word). AArch64 name: `domain_fault_cause` in 2.2 | tests only (`trusted/domain_fault_*`, `domain_no_exec_data`) |
 | `domain_fault_far() -> u64` | the address that faulted. AArch64 name: `domain_fault_address` in 2.2 | tests only (`trusted/domain_fault_raven_memory`, `domain_stack_overflow`) |
-| `domain_fault_elr() -> u64` | where the domain was. AArch64 name: `domain_fault_pc` in 2.2 | **none** |
 | `domain_timed_out() -> u64` | 1 once the budget has expired while Raven was serving the domain | tests only (`trusted/domain_timeout_*`) |
 | `domain_budget_begin()` | from here, a budget that expires while Raven serves the domain (or before it is entered) is noted, and the next `domain_enter` or `domain_resume` stops it with 2, instead of being the overrun of a protected call | `mailbox.rook` |
 | `domain_budget_end()` | ends that | `mailbox.rook` |
@@ -149,11 +147,8 @@ Each core's domains: their 2 MB pools, which pages a domain reaches, and Raven's
 | `domain_pools_end() -> u64` | their end | `mailbox.rook` |
 | `domain_pool_base(d) -> u64` | this core's domain `d`'s pool (physical, and the address Raven reaches it at) | `mailbox.rook` |
 | `domain_pool_base_of(core, d) -> u64` | the same for another core | `dma.rook`, `mailbox.rook` |
-| `domain_actor(d) -> u64` | the actor in this core's domain `d` (0: free) | imported only (`mailbox.rook`) |
-| `domain_set_actor(d, who)` | sets it | imported only (`mailbox.rook`) |
-| `domain_actor_of(core, d) -> u64` | the same for another core; read with an acquire | `mailbox.rook` |
+| `domain_actor_of(core, d) -> u64` | the actor in domain `d` of core `core` (0: free), Raven's record of which domains are in use; read with an acquire | `mailbox.rook` |
 | `domain_set_actor_of(core, d, who)` | sets it, with a release: a core that sees a domain free sees its wipe done | `mailbox.rook` |
-| `domain_wipe(d)` | zeroes this core's domain `d`'s pool | imported only (`mailbox.rook`) |
 | `domain_wipe_data(d)` | zeroes what the domain made of its pool (stack and data; not the control page) | `mailbox.rook` |
 | `pool_wipe(base)` | zeroes 2 MB from `base` | `mailbox.rook` |
 | `pool_wipe_range(start, bytes)` | zeroes `bytes` (a multiple of 16) from `start` | `mailbox.rook` |
@@ -177,9 +172,7 @@ Starting the other cores, knowing which one runs, and waiting.
 | `ring_scratch(i) -> u64` | this core's scratch record `i` (0 or 1), in its block | `mailbox.rook` |
 | `core_stack_guard(core) -> u64` | the unmapped guard page below core `core`'s stack (1 to 3) | tests only (`trusted/core_stack_guard`) |
 | `spawn_next_core() -> u64` | the core for the next `separate` actor: 1, 2, 3, 0, 1, ... (only core 0 spawns) | `mailbox.rook` |
-| `spawn_count() -> u64` | how many have been placed | **none** |
 | `idle_until_interrupt()` | sleeps until an interrupt arrives, unless one is pending; a ring record for this core raises one (`ring_push`), and a backstop wakes it within about 1 ms | `actors.rook` |
-| `core_wait_event()` | sleeps until another core signals an event, unless one already has | **none** |
 | `core_pause()` | a hint that the core is waiting in a loop | `mailbox.rook` |
 
 #### Atomics and ordering
@@ -191,7 +184,6 @@ Rings between cores, the count of unfinished messages, and what a device sees.
 | `ring_push(dst, record) -> u64` | copies the 16-word record into the ring from this core to `dst` and raises `dst`'s interrupt (the board's `board_mailbox_raise`); 1, or 0 if the ring is full. The slot is visible before the tail, and the record before the interrupt | `mailbox.rook` |
 | `ring_pop(src, record) -> u64` | takes the oldest record from `src`'s ring to this core; 1, or 0 if it is empty | `mailbox.rook` |
 | `ring_pending(dst) -> u64` | how many records wait in the ring from this core to `dst` (a bound, not a promise) | `mailbox.rook` |
-| `rings_waiting() -> u64` | bit `n` is set if core `n`'s ring to this core holds a record | imported only (`mailbox.rook`) |
 | `pending_add(n)` | adds `n` to the count, over all cores, of messages no core has finished with (atomic) | `mailbox.rook` |
 | `pending_sub(n)` | subtracts `n` (atomic) | `mailbox.rook` |
 | `pending_load() -> u64` | reads it | `mailbox.rook` |
