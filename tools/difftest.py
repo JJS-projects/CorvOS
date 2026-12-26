@@ -464,7 +464,7 @@ def main(argv):
         test.name = "difftest/" + os.path.basename(path)[:-len(".rook")]
         test.image = image
         if path in sweep:
-            test.machines = ["raspi3b"]         # the sweep is wide; one machine is enough
+            test.machines = [run_tests.BOARD_MACHINES[0]]         # the sweep is wide; one machine is enough
         test.description = f"{len(test.expect)} results" + (f", then: {test.expect_panic.split(' at ')[0]}"
                                                            if test.expect_panic else "")
         tests.append(test)

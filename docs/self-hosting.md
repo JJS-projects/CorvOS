@@ -266,7 +266,7 @@ declarations, constants, every body with ownership and actors on) and writes the
 - The region is 256 MB (decision 168): the compiler checking and compiling itself takes about 139 MB.
 - `spawn` of a `separate actor` (decision 172) calls `raven_spawn_separate` instead of `raven_spawn_actor` (decision 175); both
   generators do the same (`Checker.is_separate` in the Rook one).
-- `make test` runs `tests/hosted/asmdump/`: small stand-alone programs written by `tools/asmdump-cases.py` (arithmetic
+- `make test` runs `tests/hosted/asmdump/aarch64/` (one folder per backend, decision 233): small stand-alone programs written by `tools/asmdump-cases.py` (arithmetic
   of every width, bitwise, shifts, casts, loops, `match`, structs and enums, methods, `new`, actors with sends and
   `spawn`, constants and text, a frame over 4 KB, a `break` inside a pushed expression) with Fledgling's assembly beside each,
   and four whole programs (Raven's files and a test) in `live.txt`.

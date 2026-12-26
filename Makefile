@@ -17,6 +17,13 @@ BUILD   := build
 # which the kernel's .s files pull in with `.include "board.inc"`.
 BOARD   ?= pizero2w
 BOARD_INC := kernel/board/$(BOARD)/board.inc
+# kernel/board/$(BOARD)/board.mk gives its architecture and QEMU machines (decision 233).
+BOARD_MK := kernel/board/$(BOARD)/board.mk
+include $(BOARD_MK)
+ifneq ($(BOARD_ARCH),$(ARCH))
+$(error board $(BOARD) is for $(BOARD_ARCH), not ARCH=$(ARCH))
+endif
+export ARCH BOARD QEMU_MACHINES
 ASFLAGS := $(ARCH_ASFLAGS) -I kernel/board/$(BOARD)
 LDFLAGS := -T kernel/link.ld --no-warn-rwx-segments
 
@@ -63,15 +70,15 @@ all: $(KERNEL)
 # Every generated file depends on this Makefile, so changing a flag or a rule
 # (or switching to a branch that has) rebuilds it instead of reusing objects
 # built the old way.
-$(BUILD)/normal/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
+$(BUILD)/normal/%.o: %.s $(BOARD_INC) $(ARCH_MK) $(BOARD_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) -o $@ $<
 
-$(BUILD)/fault/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
+$(BUILD)/fault/%.o: %.s $(BOARD_INC) $(ARCH_MK) $(BOARD_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) --defsym FAULT_TEST=1 -o $@ $<
 
-$(BUILD)/rooktest/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
+$(BUILD)/rooktest/%.o: %.s $(BOARD_INC) $(ARCH_MK) $(BOARD_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) --defsym ROOK_TEST=1 -o $@ $<
 
@@ -160,7 +167,7 @@ $(BUILD)/fault/kernel8.elf: $(FAULT_OBJS) kernel/link.ld
 	$(OBJCOPY) -O binary $< $@
 
 run: $(KERNEL)
-	tools/run-qemu $(KERNEL)
+	MACHINE=$(firstword $(QEMU_MACHINES)) tools/run-qemu $(KERNEL)
 
 test: $(KERNEL) $(FAULT_KERNEL) $(ROOK_TEST_IMGS) $(COMPILER_IMGS) $(ROOK_KERNEL) $(BUILD)/rook/compiler/numberer.img
 	$(PYTHON) tests/run_tests.py

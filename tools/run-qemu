@@ -3,8 +3,8 @@
 # Quit with Ctrl-A then X.
 #
 # Usage: tools/run-qemu [build/kernel8.img] [extra QEMU args...]
-# QEMU names the binary (`make run` passes the one kernel/arch/$(ARCH)/arch.mk gives).
+# QEMU and MACHINE name the binary and machine (`make run` passes the ones arch.mk and board.mk give).
 set -eu
 KERNEL=${1:-build/kernel8.img}
 [ $# -gt 0 ] && shift
-exec "${QEMU:-qemu-system-aarch64}" -M raspi3b -kernel "$KERNEL" -nographic "$@"
+exec "${QEMU:-qemu-system-aarch64}" -M "${MACHINE:-raspi3b}" -kernel "$KERNEL" -nographic "$@"

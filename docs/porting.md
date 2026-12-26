@@ -16,7 +16,7 @@ architecture, and an AArch64 backend in both compilers. Everything runs in QEMU'
 | Board | `raven/trusted/board.rook`, `kernel/board/$(BOARD)/` | another board with the same architecture |
 | Architecture | `kernel/arch/$(ARCH)/`, the externs of `raven/trusted/assembly.rook`, `raven/trusted/arch.rook` | another instruction set |
 | Backend | `target_$(ARCH)` in each compiler | another instruction set |
-| Harness | `kernel/arch/$(ARCH)/arch.mk` (3.1) and the architecture table in `tests/run_tests.py` | another QEMU binary, machine or cross toolchain |
+| Harness | `kernel/arch/$(ARCH)/arch.mk` and `kernel/board/$(BOARD)/board.mk`, which the Makefile and the harness's table of architectures (`architectures()` in `tests/run_tests.py`) both read (3.1, 3.2) | another QEMU binary, machine or cross toolchain |
 
 Raven's Rook code above these layers is the same on every port.
 
@@ -272,6 +272,9 @@ including the checked arithmetic that panics on overflow.
    probes in `ARCH_TEST_SRCS`); `make ARCH=<arch>` picks it (3.1, decision 232), and
    `harness/arch_sources` checks that the lists name every `.s` of the directory once;
 3. a board, meeting the board contract;
-4. a row in the harness's architecture table.
+4. a board for it with a `board.mk` (`BOARD_ARCH`, and the QEMU machines in
+   `QEMU_MACHINES`, among them `QEMU_BOARD_RAM_MACHINE`, the one with the board's own
+   memory), which gives the harness's table its row (3.2, decision 233), and the `asmdump`
+   cases of its backend in `tests/hosted/asmdump/<arch>/` (`harness/machines` fails without them).
 
 A port is checked by the same tests as AArch64; none is written yet.

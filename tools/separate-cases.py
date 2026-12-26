@@ -32,6 +32,8 @@ STREAM = {"declsdump", "bodiesdump", "asmdump"}
 for (stage, name), source in cases.items():
     text = make_stream([("a.rook", False, source)]) if stage in STREAM else source
     here = os.path.join(ROOT, "tests", "hosted", stage)
+    if stage == "asmdump":                  # a backend's output: kept per backend (decision 233)
+        here = os.path.join(here, os.environ.get("ARCH", "aarch64"))
     with open(os.path.join(here, name + ".in"), "w") as f:
         f.write(text)
     with open(os.path.join(here, name + ".out"), "w") as f:
