@@ -16,7 +16,7 @@ rest is derived and open to review. The contract it produces is
 | 3 | A harness that knows about architectures | not started |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
 
-A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230): if the owner settles its H1, the first port is RV32 on QEMU's `virt` machine instead of RV64. Phases 3 and 4 do not change.
+A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
 
 ## The rule every PR keeps: nothing observable changes
 
@@ -238,3 +238,7 @@ A RISC-V port would be four additions:
   `sfence.vma`, LR/SC and AMO, the SBI timer, inter-core interrupts);
 - a board for QEMU's RISC-V `virt` machine (PLIC, UART, memory map);
 - a `riscv64` row in the harness.
+
+RV32 follows it (decision 231, for the handheld in [handheld.md](handheld.md)): the same
+backend and `kernel/arch/` code at the other width, with each `u64` in a pair of
+registers, Sv32 instead of Sv39, and a `riscv32` row in the harness.
