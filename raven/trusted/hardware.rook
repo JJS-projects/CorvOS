@@ -18,7 +18,7 @@ pub extern fn mmu_state() -> u64
 pub extern fn cores_online_mask() -> u64
 
 /// Runs the test build's extra steps, chosen when the kernel is assembled
-/// (kernel/test_hooks.s): calls a Rook test program's `test_main`, which is
+/// (kernel/arch/aarch64/test_hooks.s): calls a Rook test program's `test_main`, which is
 /// handed `peripherals`, or triggers a deliberate fault. Does nothing in the
 /// normal kernel.
 pub extern fn run_test_hooks(peripherals: Mmio)
@@ -29,7 +29,7 @@ pub extern fn read_counter() -> u64
 pub extern fn counter_frequency() -> u64
 
 /// True in the test builds, where nobody watches the activity LED, so
-/// kernel_main skips the waits of its LED signals (kernel/test_hooks.s).
+/// kernel_main skips the waits of its LED signals (kernel/arch/aarch64/test_hooks.s).
 pub extern fn quiet_build() -> bool
 
 /// Lets the physical timer interrupt the core and unmasks IRQs (the handler time budget

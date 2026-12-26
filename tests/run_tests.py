@@ -1564,7 +1564,7 @@ def check_board_assembly():
 
 
 # The board's macros (decision 225): what another board's board.inc must define, and the names of the registers they
-# touch, which no other kernel file may use: it calls a macro instead. Test probes (kernel/test/) may poke a register.
+# touch, which no other kernel file may use: it calls a macro instead. Test probes (kernel/arch/<arch>/test/) may poke a register.
 BOARD_MACROS = ("board_mailbox_take", "board_peripherals_take", "board_peripheral_enable", "board_mailbox_raise",
                 "board_interrupts_route", "board_cores_release")
 BOARD_MACRO_REGISTERS = ("IRQ_PENDING_2", "IRQ_ENABLE_2", "IRQ_DISABLE_2", "CORE0_TIMER_IRQCNTL", "CORE0_MBOX_IRQCNTL",
@@ -1573,12 +1573,12 @@ BOARD_MACRO_REGISTERS = ("IRQ_PENDING_2", "IRQ_ENABLE_2", "IRQ_DISABLE_2", "CORE
 
 def board_register_uses(kernel_dir=os.path.join(ROOT, "kernel"), board_path=BOARD_INC):
     """`file:line: NAME` for each use of a register behind a board macro in an assembly file other than board.inc and
-    those under kernel/test/; comments do not count."""
+    the test probes (a test/ directory under kernel/); comments do not count."""
     uses = []
     for path in sorted(glob.glob(os.path.join(kernel_dir, "**", "*.s"), recursive=True) +
                        glob.glob(os.path.join(kernel_dir, "**", "*.inc"), recursive=True)):
         if os.path.abspath(path) == os.path.abspath(board_path) or \
-                os.path.relpath(path, kernel_dir).split(os.sep)[0] == "test":
+                "test" in os.path.relpath(path, kernel_dir).split(os.sep)[:-1]:
             continue
         for number, raw in enumerate(open(path), 1):
             for name in re.findall(r"\b[A-Z0-9_]+\b", raw.split("//")[0]):
@@ -1616,6 +1616,52 @@ def check_board_macros():
     without = re.sub(r"\.macro\s+board_mailbox_raise\b", ".macro board_mailbox_raised", text)
     if board_macros_missing(without) != ["board_mailbox_raise"]:
         return f"a board.inc without board_mailbox_raise was not noticed: {board_macros_missing(without)}"
+    return None
+
+
+def arch_mk_lists(text):
+    """ARCH_SRCS and ARCH_TEST_SRCS of an arch.mk's text, as lists of paths (`$(ARCH_DIR)` replaced)."""
+    joined = text.replace("\\\n", " ")
+    values = {name: value.strip() for name, value in re.findall(r"^(\w+)\s*:=(.*)$", joined, re.M)}
+    expand = lambda v: v.replace("$(ARCH_DIR)", values.get("ARCH_DIR", "")).split()
+    return expand(values.get("ARCH_SRCS", "")), expand(values.get("ARCH_TEST_SRCS", ""))
+
+
+def arch_sources_problems(text, arch_dir):
+    """What is wrong with an arch.mk's lists against the .s files of `arch_dir` (a path relative to ROOT): each .s
+    directly in it is in ARCH_SRCS once, each in its test/ in ARCH_TEST_SRCS once, and nothing else is listed."""
+    srcs, tests = arch_mk_lists(text)
+    problems = []
+    for listed, sub, name in ((srcs, "", "ARCH_SRCS"), (tests, "test", "ARCH_TEST_SRCS")):
+        present = sorted(os.path.relpath(f, ROOT) for f in glob.glob(os.path.join(ROOT, arch_dir, sub, "*.s")))
+        for f in present:
+            if listed.count(f) != 1:
+                problems.append(f"{f} is in {name} {listed.count(f)} times")
+        for f in listed:
+            if f not in present:
+                problems.append(f"{name} names {f}, which is not there")
+    return problems
+
+
+def check_arch_sources():
+    """kernel/arch/<arch>/arch.mk lists the architecture's assembly in link order (decision 232), so a file left out of
+    the list would not be linked: each arch.mk names every .s of its directory once. Checked on each architecture, and
+    on aarch64's list with rings.s dropped and with a probe that does not exist."""
+    mks = sorted(glob.glob(os.path.join(ROOT, "kernel", "arch", "*", "arch.mk")))
+    if not mks:
+        return "no kernel/arch/*/arch.mk"
+    for mk in mks:
+        problems = arch_sources_problems(open(mk).read(), os.path.relpath(os.path.dirname(mk), ROOT))
+        if problems:
+            return f"{os.path.relpath(mk, ROOT)}: " + "; ".join(problems)
+    text = open(os.path.join(ROOT, "kernel", "arch", "aarch64", "arch.mk")).read()
+    dropped = arch_sources_problems(text.replace("$(ARCH_DIR)/rings.s ", "", 1), "kernel/arch/aarch64")
+    if dropped != ["kernel/arch/aarch64/rings.s is in ARCH_SRCS 0 times"]:
+        return f"rings.s dropped from ARCH_SRCS was not noticed: {dropped}"
+    extra = arch_sources_problems(text.replace("$(ARCH_DIR)/test/print.s", "$(ARCH_DIR)/test/print.s $(ARCH_DIR)/test/gone.s", 1),
+                                  "kernel/arch/aarch64")
+    if extra != ["ARCH_TEST_SRCS names kernel/arch/aarch64/test/gone.s, which is not there"]:
+        return f"a probe that does not exist was not noticed: {extra}"
     return None
 
 
@@ -2225,6 +2271,8 @@ HARNESS_TESTS = [
                 "Raven or the compiler, and it gives every fact a board must", check_board_numbers),
     HarnessTest("harness/arch_names", "Raven's Rook code names no AArch64 mode (EL0, EL1) and takes the pool "
                 "shift from arch.rook", check_arch_names),
+    HarnessTest("harness/arch_sources", "kernel/arch/<arch>/arch.mk names every .s of its directory once, in link "
+                "order", check_arch_sources),
     HarnessTest("harness/arch_contract", "docs/porting.md's architecture contract lists each extern of "
                 "assembly.rook once, and no other", check_arch_contract),
     HarnessTest("harness/board_macros", "The board's interrupt, mailbox and core-release code is in board.inc's "
