@@ -251,6 +251,10 @@ node that has any), not fields of the nodes, so the parser's arena stays what th
 `compiler/lib/codegen.rook` is `Codegen`, a port of `bootstrap/fledgling/codegen.py` function by function (program
 layout, handler table, start stubs and dispatchers, functions with the stack guard of decision 164, statements,
 expressions, `match`, struct and enum values, calls, `spawn`, sends, arithmetic with its overflow checks).
+Since portability plan 4.3 (decision 238), `Codegen` says what to do and `Target` in
+`compiler/lib/target_aarch64.rook` writes the AArch64 text, as `bootstrap/fledgling/target_aarch64.py` does for
+Fledgling ([backend.md](backend.md)). The move goes area by area, and `CODEGEN_ROOK_NOT_YET` in `tests/run_tests.py`
+lists the methods still writing text themselves.
 `compiler/asmdump.rook` is the hosted program: it reads a stream of files, runs the whole pipeline (parse, generics,
 declarations, constants, every body with ownership and actors on) and writes the assembly, **byte for byte** the text of
 `python3 -m fledgling FILE... [--trusted DIR] --dump-asm` (`dump_asm`, `bootstrap/fledgling/dump.py`: the text

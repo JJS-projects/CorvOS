@@ -10,19 +10,14 @@ import option: Option
 import pl011: Pl011
 import program: SourceFile
 import region: List, Region
+import target_aarch64: Target, GEN_OVERFLOW, GEN_DIV0, GEN_SHIFT, GEN_SHIFTLOST, GEN_STACK, TGT_ACC, TGT_SECOND, TGT_ARG0, TGT_EQ, TGT_NE, TGT_BELOW, TGT_BELOW_EQ, TGT_ABOVE, TGT_ABOVE_EQ
 import text: Text
 import textmap: TextMap
-
-GEN_OVERFLOW: u64 = 0              // the kinds of panic stub, in the order Fledgling lists their messages
-GEN_DIV0: u64 = 1
-GEN_SHIFT: u64 = 2
-GEN_SHIFTLOST: u64 = 3
-GEN_STACK: u64 = 4
 
 pub struct Codegen {
     region: Region
     out: Pl011
-    labels: u64
+    t: Target                           // the target: how each operation is spelt (docs/backend.md)
     file_keys: TextMap<u64>             // source path -> label number of its name, for panics
     string_keys: TextMap<u64>           // hex of the bytes -> label number of the Bytes value
     h_symbol: List<Text>                // the handler table: dispatcher symbol, number, "Actor.handler", file, line
@@ -35,9 +30,6 @@ pub struct Codegen {
     sig: u64
     fn_file: Text
     ret_label: Text
-    panic_labels: List<Text>
-    panic_kinds: List<u64>
-    panic_lines: List<u64>
     loop_names: List<Text>              // the enclosing loops: label, continue label, break label, depth
     loop_cont: List<Text>
     loop_break: List<Text>
@@ -51,7 +43,7 @@ pub struct Codegen {
         .region = copy(region)
         .c = copy(checker)
         .out = copy(out)
-        .labels = 0
+        .t = Target(region: region, out: out)
         .file_keys = TextMap(region: region)
         .string_keys = TextMap(region: region)
         .h_symbol = List(region: region)
@@ -63,9 +55,6 @@ pub struct Codegen {
         .sig = 0
         .fn_file = Text(region: region)
         .ret_label = Text(region: region)
-        .panic_labels = List(region: region)
-        .panic_kinds = List(region: region)
-        .panic_lines = List(region: region)
         .loop_names = List(region: region)
         .loop_cont = List(region: region)
         .loop_break = List(region: region)
@@ -125,12 +114,7 @@ pub struct Codegen {
     }
 
     mut fn new_label(hint: Text) -> Text {
-        .labels += 1
-        mut name: Text = .text_of(".L")
-        name.append_text(hint)
-        name.push('_')
-        name.append_dec(.labels)
-        return name
+        return .t.new_label(hint)
     }
 
     mut fn new_label_b(hint: Bytes) -> Text {
@@ -365,22 +349,6 @@ pub struct Codegen {
         return 14
     }
 
-    fn kind_word(kind: u64) -> Bytes {
-        if kind == GEN_OVERFLOW {
-            return "overflow"
-        }
-        if kind == GEN_DIV0 {
-            return "div0"
-        }
-        if kind == GEN_SHIFT {
-            return "shift"
-        }
-        if kind == GEN_SHIFTLOST {
-            return "shiftlost"
-        }
-        return "stack"
-    }
-
     /// Which signature row each function declaration has.
     mut fn index_declarations() {
         filling: loop .decl_sig.len() < .c.node_count() {
@@ -597,9 +565,7 @@ pub struct Codegen {
         mut hint: Text = .text_of("ret_")
         hint.append_text(name)
         .ret_label = .new_label(hint)
-        .panic_labels = List(region: .region)
-        .panic_kinds = List(region: .region)
-        .panic_lines = List(region: .region)
+        .t.clear_panics()
         .loop_names = List(region: .region)
         .loop_cont = List(region: .region)
         .loop_break = List(region: .region)
@@ -678,19 +644,19 @@ pub struct Codegen {
         .emit("mov sp, x29")
         .emit("ldp x29, x30, [sp], #16")
         .emit("ret")
-        stubs: loop k: u64 in 0..(.panic_labels.len()) {
-            kind: u64 = .panic_kinds.get(k)
-            .ot(.panic_labels.get(k))
+        stubs: loop k: u64 in 0..(.t.panic_labels.len()) {
+            kind: u64 = .t.panic_kinds.get(k)
+            .ot(.t.panic_labels.get(k))
             .ob(":\n")
             .o4()
             .ob("adr x0, .Lmsg_")
-            .ob(.kind_word(kind))
+            .ob(.t.kind_word(kind))
             .nl()
             .o4()
             .ob("mov x1, #")
             .num(.message_length(kind))
             .nl()
-            .call_panic(.panic_lines.get(k))
+            .call_panic(.t.panic_lines.get(k))
         }
         // The literals this function loaded (`ldr x, =value`) go here, after its code (see codegen.py).
         .emit(".ltorg")
@@ -790,24 +756,13 @@ pub struct Codegen {
     }
 
     mut fn push() {
-        .emit("str x0, [sp, #-16]!")
+        .t.push_temp()
         .depth += 1
     }
 
-    mut fn pop(reg: Bytes) {
-        .o4()
-        .ob("ldr ")
-        .ob(reg)
-        .ob(", [sp], #16\n")
-        .depth -= 1
-    }
-
-    /// Pops by number: `x` and `n`.
-    mut fn pop_n(n: u64) {
-        .o4()
-        .ob("ldr x")
-        .num(n)
-        .ob(", [sp], #16\n")
+    /// Pops the last temporary into `role` (TGT_ACC, TGT_SECOND, TGT_ARG0 + n).
+    mut fn pop(role: u64) {
+        .t.pop_temp(role)
         .depth -= 1
     }
 
@@ -837,83 +792,21 @@ pub struct Codegen {
         .nl()
     }
 
-    fn load_imm_reg(value: u64, reg: Bytes) {
-        .o4()
-        if value < 65536 {
-            .ob("mov ")
-            .ob(reg)
-            .ob(", #")
-            .num(value)
-            .nl()
-        } else {
-            .ob("ldr ")
-            .ob(reg)
-            .ob(", =")
-            .oh(value)
-            .nl()
-        }
-    }
-
     fn load_imm(value: u64) {
-        .load_imm_reg(value, "x0")
+        .t.load_imm(value, TGT_ACC)
     }
 
-    /// A branch to a new panic stub. `cond` is e.g. "b.cs" or "cbnz x16".
+    /// A branch to a new panic stub. `cond` is e.g. "b.cs" (for the parts of this file not yet converted).
     mut fn panic_branch(cond: Bytes, kind: u64, line: u64) {
-        mut hint: Text = .text_of("panic_")
-        hint.append(.kind_word(kind))
-        label: Text = .new_label(hint)
-        .panic_labels.push(copy(label))
-        .panic_kinds.push(kind)
-        .panic_lines.push(line)
-        .o4()
-        .ob(cond)
-        if cond.at(0) == 'c' {
-            .ob(", ")
-        } else {
-            .ob(" ")
-        }
-        .ot(label)
-        .nl()
+        .t.panic_to(cond, kind, line)
     }
 
-    /// Brings x0 into normal form for `ty` (used after casts and calls).
+    /// Brings the accumulator into normal form for `ty` (used after casts and calls).
     fn normalize(ty: u64) {
-        if .is_bool(ty) {
-            .emit("tst w0, #0xff")
-            .emit("cset x0, ne")
-        } else if .is_int(ty) and .bits(ty) < 64 {
-            b: u64 = .bits(ty)
-            if .signed(ty) {
-                .o4()
-                .ob(if b == 8 { "sxtb" } else if b == 16 { "sxth" } else { "sxtw" })
-                .ob(" x0, w0\n")
-            } else if b == 32 {
-                .emit("mov w0, w0")
-            } else {
-                .o4()
-                .ob("and x0, x0, #")
-                .oh((1 shl b) - 1)
-                .nl()
-            }
-        }
-    }
-
-    /// x0 holds an exact result (no 64-bit overflow happened); panic if it doesn't fit in `ty` (bits < 64).
-    mut fn check_fits(ty: u64, line: u64) {
-        if .signed(ty) {
-            b: u64 = .bits(ty)
-            .o4()
-            .ob(if b == 8 { "sxtb" } else if b == 16 { "sxth" } else { "sxtw" })
-            .ob(" x16, w0\n")
-            .emit("cmp x16, x0")
-            .panic_branch("b.ne", GEN_OVERFLOW, line)
+        if .is_int(ty) {
+            .t.normalise(false, .bits(ty), .signed(ty))
         } else {
-            .o4()
-            .ob("lsr x16, x0, #")
-            .num(.bits(ty))
-            .nl()
-            .panic_branch("cbnz x16", GEN_OVERFLOW, line)
+            .t.normalise(.is_bool(ty), 64, false)
         }
     }
 
@@ -951,7 +844,7 @@ pub struct Codegen {
                 .push()
                 .addr(target)
                 .emit("mov x1, x0")
-                .pop("x0")
+                .pop(TGT_ACC)
                 if .is_agg(.ty_of(target)) {
                     .copy_words(.words(.ty_of(target)))
                 } else {
@@ -1204,8 +1097,8 @@ pub struct Codegen {
             .expr(args.get(1))
             .push()
             .expr(args.get(2))              // the value (a struct gives its address)
-            .pop("x2")                      // index
-            .pop("x3")                      // base
+            .pop(TGT_ARG0 + 2)                      // index
+            .pop(TGT_ARG0 + 3)                      // base
             .o4()
             .ob("mov x16, #")
             .num(8 * words)
@@ -1222,7 +1115,7 @@ pub struct Codegen {
             .expr(args.get(0))
             .push()
             .expr(args.get(1))
-            .pop("x1")                      // base
+            .pop(TGT_ARG0 + 1)                      // base
             .o4()
             .ob("mov x16, #")
             .num(8 * words)
@@ -1241,7 +1134,7 @@ pub struct Codegen {
             .push()
             .expr(args.get(1))
             .emit("mov x1, x0")             // who to tell
-            .pop("x0")                      // the actor watched
+            .pop(TGT_ACC)                      // the actor watched
             .o4()
             .ob("mov x2, #")
             .num(.note(e, CHK_NOTE_NUMBER))  // the number of `restarted`
@@ -1281,7 +1174,7 @@ pub struct Codegen {
             .push()
             .expr(args.get(1))
             .emit("mov x1, x0")
-            .pop("x0")
+            .pop(TGT_ACC)
             .o4()
             .ob(if callee.same_as("store8") { "strb w1" } else if callee.same_as("store16") { "strh w1" } else if callee.same_as("store32") { "str w1" } else { "str x1" })
             .ob(", [x0]\n")
@@ -1339,7 +1232,7 @@ pub struct Codegen {
                     p: u64 = pats.get(j)
                     lo: u64 = .value_bits(p, CHK_NOTE_LO)
                     hi: u64 = .value_bits(p, CHK_NOTE_HI)
-                    .load_imm_reg(lo, "x1")
+                    .t.load_imm(lo, TGT_SECOND)
                     .emit("cmp x0, x1")
                     if hi == lo + 1 {
                         .o4()
@@ -1354,7 +1247,7 @@ pub struct Codegen {
                     .ob(below)
                     .ot(outside)
                     .nl()
-                    .load_imm_reg(hi, "x1")
+                    .t.load_imm(hi, TGT_SECOND)
                     .emit("cmp x0, x1")
                     .o4()
                     .ob(below)
@@ -1501,7 +1394,7 @@ pub struct Codegen {
                 n += 1
             }
             popping: loop j: u64 in 0..n {
-                .pop_n(n - 1 - j)
+                .pop(TGT_ARG0 + (n - 1 - j))
             }
             .o4()
             .ob("bl ")
@@ -1608,7 +1501,7 @@ pub struct Codegen {
             .num(devices)
             .nl()
             if domain != 0 {
-                .pop("x6")                      // the domain it goes in, or 0: a domain of its own (decision 201)
+                .pop(TGT_ARG0 + 6)                      // the domain it goes in, or 0: a domain of its own (decision 201)
             } else {
                 .emit("mov x6, #0")
             }
@@ -1636,7 +1529,7 @@ pub struct Codegen {
             }
             at += n
         }
-        .pop("x0")
+        .pop(TGT_ACC)
         .o4()
         .ob("mov x1, #")
         .num(.note(e, CHK_NOTE_HANDLER_INDEX))
@@ -1686,7 +1579,7 @@ pub struct Codegen {
             n += 1
         }
         popping: loop j: u64 in 0..n {
-            .pop_n(n - 1 - j)
+            .pop(TGT_ARG0 + (n - 1 - j))
         }
         if .is_agg(ret) {
             .region_addr(temp, .words(ret), "x8")
@@ -1707,19 +1600,13 @@ pub struct Codegen {
     mut fn unary(e: u64) {
         .expr(.kid(e, 0))
         ty: u64 = .ty_of(e)
+        line: u64 = .line_of(e)
         if .c.op_is(e, "-") {
-            if .bits(ty) == 64 {
-                .emit("negs x0, x0")
-                .panic_branch("b.vs", GEN_OVERFLOW, .line_of(e))
-            } else {
-                .emit("neg x0, x0")
-                .check_fits(ty, .line_of(e))
-            }
+            .t.neg_checked(.bits(ty), .signed(ty), line)
         } else if .is_bool(ty) {
-            .emit("eor x0, x0, #1")
+            .t.invert(true, 64, false)
         } else {
-            .emit("mvn x0, x0")
-            .normalize(ty)
+            .t.invert(false, .bits(ty), .signed(ty))
         }
     }
 
@@ -1727,13 +1614,14 @@ pub struct Codegen {
         line: u64 = .line_of(e)
         ty: u64 = .ty_of(e)
         if (.c.op_is(e, "and") or .c.op_is(e, "or")) and .is_bool(ty) {
-            // Logical, short-circuit: x0 is already the answer if the left side decides it.
+            // Logical, short-circuit: the accumulator is already the answer if the left side decides it.
             end: Text = .new_label_b("logic")
             .expr(.kid(e, 0))
-            .o4()
-            .ob(if .c.op_is(e, "and") { "cbz x0, " } else { "cbnz x0, " })
-            .ot(end)
-            .nl()
+            if .c.op_is(e, "and") {
+                .t.branch_if_zero(end)
+            } else {
+                .t.branch_if_nonzero(end)
+            }
             .expr(.kid(e, 1))
             .ot(end)
             .ob(":\n")
@@ -1742,121 +1630,42 @@ pub struct Codegen {
         .expr(.kid(e, 0))
         .push()
         .expr(.kid(e, 1))
-        .emit("mov x1, x0")
-        .pop("x0")
+        .t.move_to_second()
+        .pop(TGT_ACC)
         operand: u64 = .ty_of(.kid(e, 0))
-        if .c.is_equality(e) or .c.op_is(e, "<") or .c.op_is(e, "<=") or .c.op_is(e, ">") or .c.op_is(e, ">=") {
-            .emit("cmp x0, x1")
-            .o4()
-            .ob("cset x0, ")
-            if .c.op_is(e, "==") {
-                .ob("eq")
-            } else if .c.op_is(e, "!=") {
-                .ob("ne")
-            } else {
-                s: bool = .signed(operand)
-                if .c.op_is(e, "<") {
-                    .ob(if s { "lt" } else { "lo" })
-                } else if .c.op_is(e, "<=") {
-                    .ob(if s { "le" } else { "ls" })
-                } else if .c.op_is(e, ">") {
-                    .ob(if s { "gt" } else { "hi" })
-                } else {
-                    .ob(if s { "ge" } else { "hs" })
-                }
-            }
-            .nl()
-            return
-        }
-        if .c.op_is(e, "+") {
-            .add_sub(if .bits(ty) == 64 { "adds" } else { "add" }, ty, line)
+        s: bool = .is_int(operand) and .signed(operand)
+        if .c.op_is(e, "==") {
+            .t.compare_set(TGT_EQ, s)
+        } else if .c.op_is(e, "!=") {
+            .t.compare_set(TGT_NE, s)
+        } else if .c.op_is(e, "<") {
+            .t.compare_set(TGT_BELOW, s)
+        } else if .c.op_is(e, "<=") {
+            .t.compare_set(TGT_BELOW_EQ, s)
+        } else if .c.op_is(e, ">") {
+            .t.compare_set(TGT_ABOVE, s)
+        } else if .c.op_is(e, ">=") {
+            .t.compare_set(TGT_ABOVE_EQ, s)
+        } else if .c.op_is(e, "+") {
+            .t.add_checked(.bits(ty), .signed(ty), line)
         } else if .c.op_is(e, "-") {
-            if not .signed(ty) {
-                .emit("subs x0, x0, x1")
-                .panic_branch("b.lo", GEN_OVERFLOW, line)
-            } else {
-                .add_sub(if .bits(ty) == 64 { "subs" } else { "sub" }, ty, line)
-            }
+            .t.sub_checked(.bits(ty), .signed(ty), line)
         } else if .c.op_is(e, "*") {
-            if .bits(ty) == 64 {
-                .emit(if .signed(ty) { "smulh x16, x0, x1" } else { "umulh x16, x0, x1" })
-                .emit("mul x0, x0, x1")
-                if .signed(ty) {
-                    .emit("cmp x16, x0, asr #63")
-                    .panic_branch("b.ne", GEN_OVERFLOW, line)
-                } else {
-                    .panic_branch("cbnz x16", GEN_OVERFLOW, line)
-                }
-            } else {
-                .emit("mul x0, x0, x1")     // exact: both fit in 32 bits
-                .check_fits(ty, line)
-            }
-        } else if .c.op_is(e, "/") or .c.op_is(e, "%") {
-            .panic_branch("cbz x1", GEN_DIV0, line)
-            div: Bytes = if .signed(ty) { "sdiv" } else { "udiv" }
-            if .c.op_is(e, "/") {
-                if .signed(ty) and .bits(ty) == 64 {
-                    // MIN / -1 overflows; the hardware wouldn't trap.
-                    ok: Text = .new_label_b("divok")
-                    .emit("cmn x1, #1")
-                    .o4()
-                    .ob("b.ne ")
-                    .ot(ok)
-                    .nl()
-                    .emit("mov x16, #0x8000000000000000")
-                    .emit("cmp x0, x16")
-                    .panic_branch("b.eq", GEN_OVERFLOW, line)
-                    .ot(ok)
-                    .ob(":\n")
-                }
-                .o4()
-                .ob(div)
-                .ob(" x0, x0, x1\n")
-                if .signed(ty) and .bits(ty) < 64 {
-                    .check_fits(ty, line)
-                }
-            } else {
-                .o4()
-                .ob(div)
-                .ob(" x16, x0, x1\n")
-                .emit("msub x0, x16, x1, x0")
-            }
+            .t.mul_checked(.bits(ty), .signed(ty), line)
+        } else if .c.op_is(e, "/") {
+            .t.div_checked(.bits(ty), .signed(ty), line)
+        } else if .c.op_is(e, "%") {
+            .t.rem_checked(.signed(ty), line)
         } else if .c.op_is(e, "and") {
-            .emit("and x0, x0, x1")
+            .t.bit_and()
         } else if .c.op_is(e, "or") {
-            .emit("orr x0, x0, x1")
+            .t.bit_or()
         } else if .c.op_is(e, "xor") {
-            .emit("eor x0, x0, x1")
+            .t.bit_xor()
+        } else if .c.op_is(e, "shl") {
+            .t.shl_checked(.bits(ty), .signed(ty), line)
         } else {
-            // shl, shr: negative amounts are huge when compared unsigned, so this catches them too.
-            .o4()
-            .ob("cmp x1, #")
-            .num(.bits(ty))
-            .nl()
-            .panic_branch("b.hs", GEN_SHIFT, line)
-            if .c.op_is(e, "shl") {
-                // Panic if set bits are lost: shifting back must give the original value.
-                .emit("mov x17, x0")
-                .emit("lsl x0, x0, x1")
-                .normalize(ty)
-                .emit(if .signed(ty) { "asr x16, x0, x1" } else { "lsr x16, x0, x1" })
-                .emit("cmp x16, x17")
-                .panic_branch("b.ne", GEN_SHIFTLOST, line)
-            } else {
-                .emit(if .signed(ty) { "asr x0, x0, x1" } else { "lsr x0, x0, x1" })
-            }
-        }
-    }
-
-    mut fn add_sub(insn: Bytes, ty: u64, line: u64) {
-        .o4()
-        .ob(insn)
-        .ob(" x0, x0, x1\n")
-        if .bits(ty) == 64 {
-            // adds: unsigned overflow sets carry; signed sets V.
-            .panic_branch(if .signed(ty) { "b.vs" } else { "b.cs" }, GEN_OVERFLOW, line)
-        } else {
-            .check_fits(ty, line)
+            .t.shift_right(.bits(ty), .signed(ty), line)
         }
     }
 }

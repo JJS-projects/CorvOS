@@ -14,7 +14,7 @@ rest is derived and open to review. The contract it produces is
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
 | 2 | The architecture contract | 2.1 (the contract written, decision 226) and 2.2 (the AArch64 names out of Rook code, decision 229): done |
 | 3 | A harness that knows about architectures | done: 3.1 (the Makefile, decision 232) and 3.2 (the harness, decision 233) |
-| 4 | The thin emit layer, in both compilers | 4.1 agreed by the owner ([backend.md](backend.md), decision 234), done; 4.2's first two areas (expressions and arithmetic, decision 235; control flow and calls, decision 236) done, its third (frames, slots and data, decision 237) in review; then 4.3 |
+| 4 | The thin emit layer, in both compilers | 4.1 agreed by the owner ([backend.md](backend.md), decision 234), done; 4.2's first two areas (expressions and arithmetic, decision 235; control flow and calls, decision 236) done, its third (frames, slots and data, decision 237) done, which finishes 4.2; 4.3's first area (expressions and arithmetic, decision 238) in review |
 
 A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
 
@@ -28,6 +28,10 @@ the PR:
    image under `build/rook-tests/`, and the compiler images under `build/compiler/`
    (`tools/image-identity.py`, which also compares `build/fault/kernel8.img`, Raven and
    the numberer built by the Rook compiler, and the stage-2 compiler).
+   In 4.3 the compiler's own nine images change, since their source is what 4.3 refactors.
+   The owner chose to exempt them there (decision 238). Each 4.3 PR shows instead that
+   every other image is identical and that the nine differ only in the code generator's and
+   target's functions.
 3. **The compilers' output is unchanged:** the hosted `asmdump` cases, and the
    `selfhost/stage2` test.
 
@@ -244,7 +248,9 @@ data and frames).
 - A new `compiler/lib/target_aarch64.rook` holds the text; `codegen.rook` calls
   operations only.
 - The same harness test applies.
-- **Proof:** the hosted `asmdump` comparisons pass, `selfhost/stage2` gives identical
+- **Proof** (the compiler images are exempt from rule 2 here, decision 238): every other
+  image is identical, the nine compiler images differ only in `Codegen` and `Target`
+  functions, the hosted `asmdump` comparisons pass, `selfhost/stage2` gives identical
   output, and `make selfhost-check` passes.
 
 **4.4 A test-only "listing" target**, in both compilers. It prints each operation and its
