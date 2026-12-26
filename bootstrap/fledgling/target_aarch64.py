@@ -11,8 +11,8 @@ existed (porting plan 4.2): the hosted `asmdump` cases and the byte-identical im
 it. So an operation's boundaries follow today's instruction sequences (backend.md
 section 4).
 
-Built so far (4.2, the first two areas): moving values, temporaries, arithmetic, comparisons,
-normal form, control flow and calls. The rest of `codegen.py` still writes its own text until the
+Built (4.2, all three areas): moving values, temporaries, arithmetic, comparisons, normal
+form, control flow, calls, frames, slots and data. `codegen.py` writes no AArch64 text. The rest of `codegen.py` still writes its own text until the
 later 4.2 PRs move it here.
 """
 
@@ -22,7 +22,10 @@ MASK64 = (1 << 64) - 1
 
 # Register roles (backend.md section 1): the accumulator, the second operand, the
 # arguments (the accumulator is argument 0, as AAPCS64 has it) and the indirect result.
-ROLES = {"acc": "x0", "second": "x1", "result": "x8", **{f"arg{i}": f"x{i}" for i in range(8)}}
+# `keep` holds a value across loads that overwrite the argument registers (a dispatcher's
+# payload address); it is a scratch register, so nothing else is in it.
+ROLES = {"acc": "x0", "second": "x1", "result": "x8", "keep": "x17",
+         **{f"arg{i}": f"x{i}" for i in range(8)}}
 
 # compare_set's and branch_if's conditions (backend.md section 2), with the AArch64
 # condition code for each: unsigned conditions use the carry flag, signed ones N and V.
@@ -42,10 +45,6 @@ class AArch64:
 
     def emit(self, text):
         self.g.emit(text)
-
-    def reg(self, role):
-        """The register of `role`, for the code generator's parts not yet converted."""
-        return ROLES[role]
 
     def panic(self, branch, kind, pos):
         """Branch to a new panic stub of `kind` (`branch` is e.g. "b.cs", "cbnz x16")."""
@@ -68,24 +67,40 @@ class AArch64:
         """The accumulator into the second operand."""
         self.emit("mov x1, x0")
 
-    def address_of(self, symbol, role="acc"):
-        """The address of `symbol` (code or data near it) into `role`."""
-        self.emit(f"adr {ROLES[role]}, {symbol}")
+    def address_of(self, symbol, role="acc", far=False):
+        """The address of `symbol` into `role`: near (within a megabyte, in the same section) or
+        `far` (anywhere in the image)."""
+        reg = ROLES[role]
+        if far:
+            self.emit(f"adrp {reg}, {symbol}")
+            self.emit(f"add {reg}, {reg}, :lo12:{symbol}")
+        else:
+            self.emit(f"adr {reg}, {symbol}")
+
+    def move(self, into, source):
+        """One role's value into another."""
+        self.emit(f"mov {ROLES[into]}, {ROLES[source]}")
+
+    def offset_address(self, into, base, offset):
+        """into = base + offset (roles; an address, unchecked)."""
+        self.emit(f"add {ROLES[into]}, {ROLES[base]}, #{offset}")
 
     def add_imm(self, value, role="acc"):
         """role += value, unchecked: an offset into a value, or a counter that cannot overflow."""
         self.emit(f"add {ROLES[role]}, {ROLES[role]}, #{value}")
 
-    def load(self, bits=64, offset=0, role="acc"):
-        """The `bits`-wide value at the accumulator's address plus `offset` into `role`, zero-extended,
+    def load(self, bits=64, offset=0, role="acc", base="acc"):
+        """The `bits`-wide value at `base`'s address plus `offset` into `role`, zero-extended,
         in exactly one access."""
         if bits < 64:
-            assert offset == 0 and role == "acc"
+            assert offset == 0 and role == "acc" and base == "acc"
             self.emit(f"{LOADS[bits]} w0, [x0]")
-        elif offset:
-            self.emit(f"ldr {ROLES[role]}, [x0, #{offset}]")
+        elif offset or base != "acc":
+            # From another base (a payload's words) the offset is written even when it is 0, as
+            # the dispatchers always have: the same instruction, but the text is compared too.
+            self.emit(f"ldr {ROLES[role]}, [{ROLES[base]}, #{offset}]")
         else:
-            self.emit(f"ldr {ROLES[role]}, [x0]")
+            self.emit(f"ldr {ROLES[role]}, [{ROLES[base]}]")
 
     def store(self, bits):
         """The second operand's low `bits` to the accumulator's address, in exactly one access."""
@@ -94,6 +109,21 @@ class AArch64:
     def store_at_second(self):
         """The accumulator (a word) to the second operand's address."""
         self.emit("str x0, [x1]")
+
+    def store_tag(self, tag):
+        """An enum value's tag into its first word, at the second operand's address."""
+        self.emit(f"mov x16, #{tag}")
+        self.emit("str x16, [x1]")
+
+    def clear_word(self, offset):
+        """Zero the word at the second operand's address plus `offset`."""
+        self.emit(f"str xzr, [x1, #{offset}]")
+
+    def copy_words(self, n):
+        """Copy `n` words from the accumulator's address to the second operand's."""
+        for i in range(n):
+            self.emit(f"ldr x16, [x0, #{8 * i}]")
+            self.emit(f"str x16, [x1, #{8 * i}]")
 
     def element_address(self, size, index, base, into):
         """into = base + index * size (`index`, `base`, `into` are roles; `index` is overwritten)."""
@@ -134,6 +164,11 @@ class AArch64:
         self.emit(f"cmp x16, #{tag}")
         self.emit(f"b.eq {label}")
 
+    def branch_unless(self, role, value, label):
+        """Branch to `label` unless `role` holds `value` (a small number)."""
+        self.emit(f"cmp {ROLES[role]}, #{value}")
+        self.emit(f"b.ne {label}")
+
     def branch_if_zero(self, label):
         self.emit(f"cbz x0, {label}")
 
@@ -157,6 +192,108 @@ class AArch64:
     def trap(self, code):
         """Stop here: code that the checker proved is never reached (`code` tells which)."""
         self.emit(f"brk #{code:#x}")
+
+    # ---- frames and slots ------------------------------------------------
+    #
+    # A function's frame: x29 points at the saved x29 and x30, and slot n (8 bytes) lies at
+    # x29 - 8 * (n + 1). Temporaries are pushed below the slots.
+
+    def begin_function(self, symbol):
+        self.global_(symbol)
+        self.align(4)
+        self.g.label(symbol)
+
+    def prologue(self, nslots):
+        """Save the frame pointer and link register, and make room for `nslots` slots (the frame is
+        rounded up to 16 bytes, as sp must be)."""
+        self.emit("stp x29, x30, [sp, #-16]!")
+        self.emit("mov x29, sp")
+        frame = (8 * nslots + 15) // 16 * 16
+        if frame:
+            if frame <= 4095:
+                self.emit(f"sub sp, sp, #{frame}")
+            else:
+                self.emit(f"ldr x16, ={frame}")
+                self.emit("sub sp, sp, x16")
+
+    def stack_guard(self, pos):
+        """Panic if the frame reaches below the stack's limit (decision 164)."""
+        self.emit("ldr x16, =boot_stack_limit")
+        self.emit("cmp sp, x16")
+        self.panic("b.lo", "stack", pos)
+
+    def epilogue(self):
+        """Free the frame and return to the caller."""
+        self.emit("mov sp, x29")
+        self.emit("ldp x29, x30, [sp], #16")
+        self.return_()
+
+    def return_(self):
+        self.emit("ret")
+
+    def jump(self, symbol):
+        """Go to `symbol` and do not come back (a tail call: its return goes to our caller)."""
+        self.emit(f"b {symbol}")
+
+    def literal_pool(self):
+        """The constants this function's loads of large values read, placed after its code: at the
+        end of the section they could be out of a load's reach in a program of over a megabyte."""
+        self.emit(".ltorg")
+
+    def _slot_operand(self, slot):
+        offset = 8 * (slot + 1)
+        if offset <= 256:
+            return f"[x29, #-{offset}]"
+        self.emit(f"ldr x17, ={offset}")
+        self.emit("sub x17, x29, x17")
+        return "[x17]"
+
+    def load_slot(self, slot, role="acc"):
+        self.emit(f"ldr {ROLES[role]}, {self._slot_operand(slot)}")
+
+    def store_slot(self, slot, role="acc"):
+        self.emit(f"str {ROLES[role]}, {self._slot_operand(slot)}")
+
+    def slot_address(self, slot, nwords, role="acc"):
+        """The address of the `nwords` slots starting at `slot` (the lowest address) into `role`."""
+        reg = ROLES[role]
+        offset = 8 * (slot + nwords)
+        if offset <= 4095:
+            self.emit(f"sub {reg}, x29, #{offset}")
+        else:
+            self.emit(f"ldr x17, ={offset}")
+            self.emit(f"sub {reg}, x29, x17")
+
+    # ---- data ------------------------------------------------------------
+
+    def section(self, kind):
+        """Start the `kind` section: "text" (code) or "rodata" (read-only data)."""
+        self.emit(".text" if kind == "text" else ".section .rodata")
+
+    def align(self, n):
+        self.emit(f".balign {n}")
+
+    def global_(self, *symbols):
+        self.emit(f".global {', '.join(symbols)}")
+
+    def words(self, values, label=None):
+        """64-bit words (numbers or symbols), after `label` if one is given."""
+        self._data(label, f".quad {', '.join(str(v) for v in values)}")
+
+    def bytes(self, data, label=None):
+        self._data(label, f".byte {', '.join(str(b) for b in data)}")
+
+    def ascii(self, text, label=None):
+        self._data(label, f'.ascii "{text}"')
+
+    def _data(self, label, text):
+        if label is None:
+            self.emit(text)
+        else:
+            self.g.lines.append(f"{label}: {text}")
+
+    def comment(self, text, indented=False):
+        self.g.lines.append(("    " if indented else "") + f"// {text}")
 
     # ---- normal form -----------------------------------------------------
 

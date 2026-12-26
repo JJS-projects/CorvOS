@@ -1708,12 +1708,9 @@ AARCH64_REGISTER = re.compile(r"\b(?:[xw](?:[0-9]|[12][0-9]|30)|sp|xzr|wzr)\b")
 # Rook's own operator words, which the code generator compares against and which are no instruction alone.
 ROOK_OPERATOR_WORDS = {"and", "or", "xor", "not", "shl", "shr"}
 
-# The functions of bootstrap/fledgling/codegen.py that still write AArch64 text themselves: they move to
-# target_aarch64.py in the rest of porting plan 4.2, and this set shrinks to nothing.
-CODEGEN_PY_NOT_YET = {
-    "program", "handler_table", "start_stub", "dispatcher", "string", "function", "slot_operand", "load_slot",
-    "store_slot", "region_addr", "copy_words", "variant_value",
-}
+# The functions of bootstrap/fledgling/codegen.py allowed to write AArch64 text themselves: none since porting plan
+# 4.2 was finished (decision 237). Kept, empty, so the self-check can show that a function left in it is noticed.
+CODEGEN_PY_NOT_YET = set()
 
 
 def target_text_in(source, cls="Gen"):

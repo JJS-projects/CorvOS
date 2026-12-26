@@ -14,7 +14,7 @@ rest is derived and open to review. The contract it produces is
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
 | 2 | The architecture contract | 2.1 (the contract written, decision 226) and 2.2 (the AArch64 names out of Rook code, decision 229): done |
 | 3 | A harness that knows about architectures | done: 3.1 (the Makefile, decision 232) and 3.2 (the harness, decision 233) |
-| 4 | The thin emit layer, in both compilers | 4.1 agreed by the owner ([backend.md](backend.md), decision 234), done; 4.2's first area (expressions and arithmetic, decision 235) done, its second (control flow and calls, decision 236) in review |
+| 4 | The thin emit layer, in both compilers | 4.1 agreed by the owner ([backend.md](backend.md), decision 234), done; 4.2's first two areas (expressions and arithmetic, decision 235; control flow and calls, decision 236) done, its third (frames, slots and data, decision 237) in review; then 4.3 |
 
 A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
 
