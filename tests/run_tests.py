@@ -1696,6 +1696,94 @@ def check_board_macros():
     return None
 
 
+# Instruction mnemonics and directives of AArch64 that the code generator wrote before its operations existed, and
+# its register names: a code generator that calls operations only (docs/backend.md, decision 234) has none of them in
+# its strings.
+AARCH64_MNEMONICS = {"adds", "add", "adr", "adrp", "and", "asr", "b", "bl", "blr", "br", "brk", "cbnz", "cbz", "cmn",
+                     "cmp", "cset", "eor", "ldp", "ldr", "ldrb", "ldrh", "lsl", "lsr", "msub", "mul", "mvn", "neg",
+                     "negs", "orr", "ret", "sdiv", "smulh", "stp", "str", "strb", "strh", "sub", "subs", "sxtb", "sxth",
+                     "sxtw", "tst", "udiv", "umulh"}
+AARCH64_DIRECTIVES = {"ascii", "balign", "byte", "global", "ltorg", "quad", "section", "text"}
+AARCH64_REGISTER = re.compile(r"\b(?:[xw](?:[0-9]|[12][0-9]|30)|sp|xzr|wzr)\b")
+# Rook's own operator words, which the code generator compares against and which are no instruction alone.
+ROOK_OPERATOR_WORDS = {"and", "or", "xor", "not", "shl", "shr"}
+
+# The functions of bootstrap/fledgling/codegen.py that still write AArch64 text themselves: they move to
+# target_aarch64.py in the rest of porting plan 4.2, and this set shrinks to nothing.
+CODEGEN_PY_NOT_YET = {
+    "program", "handler_table", "start_stub", "dispatcher", "string", "call_panic", "function", "slot_operand",
+    "load_slot", "store_slot", "region_addr", "copy_words", "leave_to", "stmt", "expr", "match",
+    "variant_value", "addr", "struct_lit", "spawn", "send", "call",
+}
+
+
+def target_text_in(source, cls="Gen"):
+    """{function name: [AArch64 text found in its strings]} for each function of class `cls` in `source` (Python),
+    docstrings left out. A string is AArch64 text if it names a register, is a directive, or starts with an
+    instruction mnemonic (a mnemonic alone counts, unless it is also a Rook operator word)."""
+    import ast
+    found = {}
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.ClassDef) and node.name == cls):
+            continue
+        for fn in node.body:
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            docstring = ast.get_docstring(fn, clean=False)
+            texts = []
+            for sub in ast.walk(fn):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value != docstring:
+                    texts.append(sub.value)
+            hits = []
+            for text in texts:
+                words = text.strip().split()
+                first = words[0] if words else ""
+                if (AARCH64_REGISTER.search(text)
+                        or (first.startswith(".") and first[1:] in AARCH64_DIRECTIVES)
+                        or (first.split(".")[0] in AARCH64_MNEMONICS
+                            and (len(words) > 1 or text != text.strip() or first not in ROOK_OPERATOR_WORDS))):
+                    hits.append(text)
+            found[fn.name] = hits
+    return found
+
+
+def codegen_text_problems(source, not_yet):
+    """What is wrong with `source` (codegen.py's text): a function outside `not_yet` that writes AArch64 text, or one
+    in `not_yet` that no longer does (the set must shrink as functions move to the target) or no longer exists."""
+    found = target_text_in(source)
+    problems = [f"codegen.py's {name} writes AArch64 text ({hits[0]!r}); call an operation of the target"
+                for name, hits in sorted(found.items()) if hits and name not in not_yet]
+    problems += [f"codegen.py's {name} writes no AArch64 text any more; take it out of CODEGEN_PY_NOT_YET"
+                 for name in sorted(not_yet) if name in found and not found[name]]
+    problems += [f"CODEGEN_PY_NOT_YET names {name}, which codegen.py does not have"
+                 for name in sorted(not_yet) if name not in found]
+    return problems
+
+
+def check_codegen_operations():
+    """Fledgling's code generator says what to do and its target how AArch64 spells it (porting plan 4.2, decision
+    234): no function of codegen.py outside CODEGEN_PY_NOT_YET has an instruction, directive or register name in its
+    strings. Checked on codegen.py, and on copies with an instruction put back into `unary`, a register into
+    `binary`, and a function left in the set after it was converted."""
+    path = os.path.join(ROOT, "bootstrap", "fledgling", "codegen.py")
+    source = open(path).read()
+    problems = codegen_text_problems(source, CODEGEN_PY_NOT_YET)
+    if problems:
+        return "; ".join(problems)
+    for old, new, want in [
+            ("self.t.neg_checked(e.ty, e.pos)", 'self.emit("negs x0, x0")', "unary writes AArch64 text"),
+            ('self.pop("acc")\n\n        if op in CONDITIONS', 'self.pop("x0")\n\n        if op in CONDITIONS',
+             "binary writes AArch64 text")]:
+        if source.count(old) != 1:
+            return f"the self-check's text {old!r} is not in codegen.py once; update the check"
+        if not any(want in p for p in codegen_text_problems(source.replace(old, new), CODEGEN_PY_NOT_YET)):
+            return f"an instruction or register put back ({new!r}) was not noticed"
+    if not any("unary writes no AArch64 text" in p
+               for p in codegen_text_problems(source, CODEGEN_PY_NOT_YET | {"unary"})):
+        return "a converted function left in CODEGEN_PY_NOT_YET was not noticed"
+    return None
+
 def arch_mk_lists(text):
     """ARCH_SRCS and ARCH_TEST_SRCS of an arch.mk's text, as lists of paths (`$(ARCH_DIR)` replaced)."""
     values = mk_values(None, text)
@@ -2359,6 +2447,8 @@ HARNESS_TESTS = [
                 "differs, is missing or is new", check_image_identity),
     HarnessTest("harness/panic_wildcard", "A panic site in Raven's own files may be a wildcard "
                 "line; the test's own file keeps its exact line", check_panic_wildcard),
+    HarnessTest("harness/codegen_operations", "Fledgling's code generator calls the target's operations and writes "
+                "no AArch64 text outside the functions not yet converted", check_codegen_operations),
     HarnessTest("harness/decisions_index", "The decision index matches decisions.md",
                 check_decisions_index),
     HarnessTest("harness/quiet_output", "A run shows failures in full and a summary; -v lists "

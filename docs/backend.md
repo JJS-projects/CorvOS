@@ -1,7 +1,11 @@
 # The backend contract: register roles and operations
 
-**State: agreed by the owner (decision 234, porting plan 4.1); nothing built yet.** Phase
-4.2 builds it in Fledgling, 4.3 in the self-hosted compiler, 4.4 adds a listing target.
+**State: agreed by the owner (decision 234, porting plan 4.1).** Phase 4.2 builds it in
+Fledgling, 4.3 in the self-hosted compiler, 4.4 adds a listing target. Built in Fledgling
+(4.2, first area, decision 235): `bootstrap/fledgling/target_aarch64.py` holds `load_imm`,
+`move_to_second`, `push_temp`, `pop_temp`, the checked and unchecked arithmetic,
+`check_fits`, `normalise`, `compare_set`, `branch_if_zero` and `branch_if_nonzero`;
+`harness/codegen_operations` keeps `codegen.py`'s converted functions free of AArch64 text.
 
 The code generators (Fledgling's `bootstrap/fledgling/codegen.py`, the self-hosted
 `compiler/lib/codegen.rook`) keep their design: an accumulator, stack slots and pushed
