@@ -11,7 +11,7 @@ MUTATIONS is a text file of blocks:
     + what to put there
 
 Blank lines and `#` lines between blocks are ignored. Each block is run with
-tools/bug-check.py (MACHINES=raspi3b unless set, to halve the time), which restores the file.
+tools/bug-check.py (MACHINES set to the board's first QEMU machine unless set, to halve the time), which restores the file.
 One progress line is printed per mutation, then the table, which is also written to SUMMARY
 (default build/bug-check-summary.md) and pastes straight into a PR. `none` in the second column means
 no test noticed the bug: add a test, or explain why not.
@@ -68,7 +68,9 @@ def main(args):
             sys.exit(1)
     signal.signal(signal.SIGTERM, restore)
     env = dict(os.environ)
-    env.setdefault("MACHINES", "raspi3b")
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests"))
+    import run_tests
+    env.setdefault("MACHINES", run_tests.BOARD_MACHINES[0])
     rows = []
     try:
         for i, b in enumerate(blocks, 1):

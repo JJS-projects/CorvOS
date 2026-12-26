@@ -13,7 +13,7 @@ rest is derived and open to review. The contract it produces is
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
 | 2 | The architecture contract | 2.1 (the contract written, decision 226) and 2.2 (the AArch64 names out of Rook code, decision 229): done |
-| 3 | A harness that knows about architectures | 3.1 (the Makefile, decision 232) in review |
+| 3 | A harness that knows about architectures | 3.1 (the Makefile, decision 232) done; 3.2 (the harness, decision 233) in review |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
 
 A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
@@ -183,6 +183,18 @@ order; `harness/arch_sources` checks the list against the directory. `kernel/pan
 `kernel/arch/aarch64/` (the probes to its `test/`). The board's own `.s` files, if it gets
 any, follow the architecture's. `link.ld` stays in `kernel/`: its load address is the
 board's, so it moves with the second board. The harness's table is 3.2.
+
+*Built in 3.2 (decision 233):* the harness's table of architectures is built from the
+same files the Makefile reads, not kept beside them: `architectures()` in
+`tests/run_tests.py` reads each `arch.mk` (`QEMU`, `CROSS`) and each
+`kernel/board/<board>/board.mk` (`BOARD_ARCH`, `QEMU_MACHINES`, a new file). The machines
+are the board's, since QEMU's `raspi3b` and `raspi3ap` emulate boards. `MACHINES` defaults
+to the board's list and still overrides it; the tools that named `raspi3b` take the board's
+first machine. The `asmdump` cases are in `tests/hosted/asmdump/aarch64/` (their test
+names gain `aarch64/`); `live.txt` stays a level up, since it names repository files any
+backend compiles. `harness/machines` checks the table: an `arch.mk` and `asmdump` cases for every
+architecture, a machine for every board (among them the one with the board's own memory,
+`QEMU_BOARD_RAM_MACHINE`), and a run on every machine of the board under test.
 
 ## Phase 4: the thin emit layer, in both compilers (6–8 PRs; about one milestone)
 

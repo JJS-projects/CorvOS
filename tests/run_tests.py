@@ -60,8 +60,9 @@ Four kinds of test:
   harness/...  Checks of the test harness and build itself, defined in
              HARNESS_TESTS below: the things a Rook program can't test.
 
-Every boot test and Rook program runs on each machine in MACHINES: raspi3b
-(1 GB) and raspi3ap (512 MB, like the Zero 2 W). QEMU also logs accesses to
+Every boot test and Rook program runs on each machine in MACHINES: the board's
+QEMU machines (kernel/board/<board>/board.mk; for the Zero 2 W raspi3b, 1 GB,
+and raspi3ap, 512 MB, like the Zero 2 W). QEMU also logs accesses to
 unimplemented or misused devices (-d unimp,guest_errors); any such report fails
 the test, unless the program declares it with a header line:
                  // expect-qemu-log: pl011_write: Bad offset 0x100
@@ -98,10 +99,42 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bootstrap"))
 sys.dont_write_bytecode = True      # never run a stale cached copy of the compiler
 LOG_DIR = os.path.join(ROOT, "build", "test-logs")
-QEMU = os.environ.get("QEMU", "qemu-system-aarch64")
-# The QEMU machines every boot and Rook test runs on: a Pi 3B (1 GB) and a
-# Pi 3A+ (512 MB, the Zero 2 W's amount). Override with MACHINES="raspi3b".
-MACHINES = os.environ.get("MACHINES", "raspi3b raspi3ap").split()
+
+
+def mk_values(path, text=None):
+    """The `NAME := value` and `NAME ?= value` lines of a .mk file (an arch.mk or board.mk; or `text`, read as one),
+    continuation lines joined."""
+    joined = (open(path).read() if text is None else text).replace("\\\n", " ")
+    return {name: value.strip() for name, value in re.findall(r"^(\w+)\s*[:?]=(.*)$", joined, re.M)}
+
+
+def architectures():
+    """The table of architectures (porting plan 3.2, decision 233): for each kernel/arch/<arch>/arch.mk, its QEMU
+    binary and cross prefix, and for each kernel/board/<board>/board.mk of that architecture, its QEMU machines. Built
+    from those files, which the Makefile reads too, so each fact is in one place."""
+    table = {}
+    for mk in sorted(glob.glob(os.path.join(ROOT, "kernel", "arch", "*", "arch.mk"))):
+        values = mk_values(mk)
+        table[os.path.basename(os.path.dirname(mk))] = {"qemu": values.get("QEMU"), "cross": values.get("CROSS"),
+                                                         "boards": {}}
+    for mk in sorted(glob.glob(os.path.join(ROOT, "kernel", "board", "*", "board.mk"))):
+        values = mk_values(mk)
+        board = os.path.basename(os.path.dirname(mk))
+        table.setdefault(values.get("BOARD_ARCH"), {"qemu": None, "cross": None, "boards": {}})["boards"][board] = \
+            values.get("QEMU_MACHINES", "").split()
+        table[values.get("BOARD_ARCH")].setdefault("board_ram", {})[board] = values.get("QEMU_BOARD_RAM_MACHINE")
+    return table
+
+
+# The architecture and board under test: the Makefile's (it exports them), else its defaults.
+ARCH = os.environ.get("ARCH", "aarch64")
+BOARD = os.environ.get("BOARD", "pizero2w")
+ARCHITECTURES = architectures()
+QEMU = os.environ.get("QEMU") or ARCHITECTURES[ARCH]["qemu"]
+# The QEMU machines every boot and Rook test runs on: the board's (kernel/board/<board>/board.mk; for the Zero 2 W a
+# Pi 3B, 1 GB, and a Pi 3A+, 512 MB, the Zero 2 W's amount). Override with MACHINES="raspi3b".
+BOARD_MACHINES = ARCHITECTURES[ARCH]["boards"][BOARD]
+MACHINES = os.environ.get("MACHINES", " ".join(BOARD_MACHINES)).split()
 # Where boot output is read from: "stdio" (QEMU's own output), "pty" (QEMU's
 # serial port on a pseudo-terminal), or a serial device such as /dev/ttyUSB0
 # connected to a real board. See docs/hardware.md.
@@ -738,10 +771,12 @@ class HostedTest:
 
     @classmethod
     def from_file(cls, in_path):
-        program = os.path.basename(os.path.dirname(in_path))
-        case = os.path.splitext(os.path.basename(in_path))[0]
+        # tests/hosted/PROGRAM/CASE.in, or tests/hosted/PROGRAM/BACKEND/CASE.in for a stage whose output is a
+        # backend's (BACKEND_STAGES)
+        parts = os.path.relpath(in_path, os.path.join(ROOT, "tests", "hosted")).split(os.sep)
+        program, case = parts[0], os.path.splitext(parts[-1])[0]
         base = os.path.splitext(in_path)[0]
-        return cls(f"hosted/{program}/{case}", f"{program} on {case}.in",
+        return cls(f"hosted/{'/'.join(parts[:-1])}/{case}", f"{program} on {'/'.join(parts[1:])}",
                    f"build/compiler/{program}.img", in_path, base + ".out")
 
     def stream(self):
@@ -823,11 +858,53 @@ def check_log_cases():
     return None
 
 
+def machines_problems(table, arch, board, machines, cases=lambda arch, stage: hosted_backend_cases(arch)):
+    """What is wrong with the table of architectures for a run on `machines`: every architecture has a QEMU binary, a
+    cross prefix and the cases of every backend stage, every board an architecture with an arch.mk and at least one machine, among them the one with the
+    board's own memory (QEMU_BOARD_RAM_MACHINE), and the run covers every machine of the board under test."""
+    problems = []
+    for name, row in sorted(table.items(), key=lambda kv: str(kv[0])):
+        if not row["qemu"] or not row["cross"]:
+            problems.append(f"architecture {name} has no arch.mk with QEMU and CROSS")
+        for b, ms in sorted(row["boards"].items()):
+            if not ms:
+                problems.append(f"board {b} names no QEMU machine")
+            elif row.get("board_ram", {}).get(b) not in ms:
+                problems.append(f"board {b}'s machine with its own memory is not one of its machines")
+    for need in table.get(arch, {"boards": {}})["boards"].get(board, []):
+        if need not in machines:
+            problems.append(f"{need} is not in MACHINES ({' '.join(machines)})")
+    for name in sorted(n for n in table if n):
+        for stage in BACKEND_STAGES:
+            if not cases(name, stage):
+                problems.append(f"architecture {name} has no cases in tests/hosted/{stage}/{name}/")
+    return problems
+
+
 def check_machines():
-    """The suite must cover both the 1 GB and the 512 MB (Zero 2 W sized) machine."""
-    for need in ("raspi3b", "raspi3ap"):
-        if need not in MACHINES:
-            return f"{need} is not in MACHINES ({' '.join(MACHINES)})"
+    """The suite covers every QEMU machine of the board under test (for the Zero 2 W, the 1 GB and the 512 MB one), and
+    the table of architectures is whole (decision 233). Checked on the table, and on copies of it with a board without
+    the machine of its own memory, a board that names no machine, an architecture with no arch.mk and no asmdump cases,
+    and a run on one machine."""
+    problems = machines_problems(ARCHITECTURES, ARCH, BOARD, MACHINES)
+    if problems:
+        return "; ".join(problems)
+    import copy
+    table = copy.deepcopy(ARCHITECTURES)
+    table[ARCH]["boards"][BOARD] = [m for m in BOARD_MACHINES if m != table[ARCH]["board_ram"][BOARD]]
+    if machines_problems(table, ARCH, BOARD, MACHINES) != \
+            [f"board {BOARD}'s machine with its own memory is not one of its machines"]:
+        return "a board without its own memory's machine was not noticed"
+    table[ARCH]["boards"][BOARD] = []
+    if machines_problems(table, ARCH, BOARD, MACHINES) != [f"board {BOARD} names no QEMU machine"]:
+        return "a board with no machine was not noticed"
+    table = copy.deepcopy(ARCHITECTURES)
+    table["riscv64"] = {"qemu": None, "cross": None, "boards": {"virt": ["virt"]}, "board_ram": {"virt": "virt"}}
+    if machines_problems(table, ARCH, BOARD, MACHINES) != ["architecture riscv64 has no arch.mk with QEMU and CROSS",
+                                                           "architecture riscv64 has no cases in tests/hosted/asmdump/riscv64/"]:
+        return "a board of an architecture with no arch.mk and no asmdump cases was not noticed"
+    if len(BOARD_MACHINES) > 1 and not machines_problems(ARCHITECTURES, ARCH, BOARD, BOARD_MACHINES[:1]):
+        return "a run on one machine of the board was not noticed"
     return None
 
 
@@ -847,7 +924,7 @@ def check_serial_pty():
     """A Rook test passes with its output read from QEMU's serial port on a
     pseudo-terminal, as it will be from a real board's."""
     test = RookTest.from_file(os.path.join(ROOT, "tests", "rook", "text_literals.rook"))
-    result = with_serial("pty", lambda: test.run_on("raspi3b"))
+    result = with_serial("pty", lambda: test.run_on(BOARD_MACHINES[0]))
     return None if result[0] else f"through a pty: {result[1]}"
 
 
@@ -1247,7 +1324,7 @@ def check_retries():
     def made(retries, results):
         test = Fake("rook/x", "d", "x.img", [], retries=retries)
         test.results = list(results)
-        return test.run_on("raspi3b")[0]
+        return test.run_on(BOARD_MACHINES[0])[0]
 
     if not made(3, [False, False, True]):
         return "a test that passes on its third run of 3 should pass"
@@ -1621,8 +1698,7 @@ def check_board_macros():
 
 def arch_mk_lists(text):
     """ARCH_SRCS and ARCH_TEST_SRCS of an arch.mk's text, as lists of paths (`$(ARCH_DIR)` replaced)."""
-    joined = text.replace("\\\n", " ")
-    values = {name: value.strip() for name, value in re.findall(r"^(\w+)\s*:=(.*)$", joined, re.M)}
+    values = mk_values(None, text)
     expand = lambda v: v.replace("$(ARCH_DIR)", values.get("ARCH_DIR", "")).split()
     return expand(values.get("ARCH_SRCS", "")), expand(values.get("ARCH_TEST_SRCS", ""))
 
@@ -2289,7 +2365,8 @@ HARNESS_TESTS = [
                 "every test", check_quiet_output),
     HarnessTest("harness/qemu_log_check", "QEMU's device log must match what a test expects, "
                 "exactly", check_log_cases),
-    HarnessTest("harness/machines", "Tests run on a 1 GB and a 512 MB Raspberry Pi machine",
+    HarnessTest("harness/machines", "Tests run on every QEMU machine of the board (a 1 GB and a 512 MB Pi), and "
+                "the table of architectures is whole",
                 check_machines),
     HarnessTest("harness/missing_image", "A Rook test whose image is missing fails and says so, without crashing the harness",
                 check_missing_image),
@@ -2324,6 +2401,17 @@ HARNESS_TESTS = [
 
 # ---------------------------------------------------------------------------
 
+# The stages of the self-hosted compiler whose output is a backend's: their cases are kept per backend, in
+# tests/hosted/STAGE/<arch>/ (porting plan 3.2, decision 233). A stage's live.txt names repository files, which any
+# backend compiles, so it stays in tests/hosted/STAGE/.
+BACKEND_STAGES = ("asmdump",)
+
+
+def hosted_backend_cases(arch=None):
+    """The .in cases of the backend stages for `arch` (the architecture under test)."""
+    return sorted(path for stage in BACKEND_STAGES
+                  for path in glob.glob(os.path.join(ROOT, "tests", "hosted", stage, arch or ARCH, "*.in")))
+
 def all_tests():
     tests = list(BOOT_TESTS) + HARNESS_TESTS
     for pattern in ("*.rook", "trusted/*.rook"):
@@ -2332,7 +2420,7 @@ def all_tests():
     for pattern in ("*.rook", "trusted/*.rook"):
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "rook", "errors", pattern))):
             tests.append(ErrorTest.from_file(path))
-    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "hosted", "*", "*.in"))):
+    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "hosted", "*", "*.in")) + hosted_backend_cases()):
         tests.append(HostedTest.from_file(path))
     # the smallest compiler program, built by the Rook compiler (make rook-compilers), runs as the other one does
     numberer = HostedTest.from_file(os.path.join(ROOT, "tests", "hosted", "numberer", "basic.in"))

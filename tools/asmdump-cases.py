@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the cases of tests/hosted/asmdump: for each program below, NAME.in (the stream) and NAME.out (the
+"""Writes the cases of tests/hosted/asmdump/<arch>/ (ARCH, default aarch64): for each program below, NAME.in (the stream) and NAME.out (the
 assembly Fledgling generates, `--dump-asm`). The programs are small and stand alone (no Raven), so the
 expected text can be read: each exercises one kind of code the generator writes. Run this again only to add a
 case, and read the new output."""
@@ -7,7 +7,7 @@ import os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bootstrap"))
 from fledgling.dump import dump_asm, make_stream
-here = os.path.join(ROOT, "tests", "hosted", "asmdump")
+here = os.path.join(ROOT, "tests", "hosted", "asmdump", os.environ.get("ARCH", "aarch64"))   # per backend (decision 233)
 PT = "struct Pt {\n    x: u64\n    y: u64\n}\n"
 cases = {
  "empty_fn": "fn f() {\n}\n",
