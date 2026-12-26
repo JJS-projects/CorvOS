@@ -13,8 +13,8 @@ rest is derived and open to review. The contract it produces is
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
 | 2 | The architecture contract | 2.1 (the contract written, decision 226) and 2.2 (the AArch64 names out of Rook code, decision 229): done |
-| 3 | A harness that knows about architectures | 3.1 (the Makefile, decision 232) done; 3.2 (the harness, decision 233) in review |
-| 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
+| 3 | A harness that knows about architectures | done: 3.1 (the Makefile, decision 232) and 3.2 (the harness, decision 233) |
+| 4 | The thin emit layer, in both compilers | 4.1 agreed by the owner ([backend.md](backend.md), decision 234), in review; 4.2 next |
 
 A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
 
@@ -201,7 +201,8 @@ architecture, a machine for every board (among them the one with the board's own
 The code generators keep their design: an accumulator, stack slots, pushed temporaries.
 What changes is that they say what to do, not how AArch64 spells it.
 
-**4.1 Stop here and bring this to the owner first.** Write `docs/backend.md`. It must
+**4.1 Stop here and bring this to the owner first.** *(Done: the owner agreed to
+[backend.md](backend.md), decision 234.)* Write `docs/backend.md`. It must
 define two things.
 
 *Register roles instead of register names.* AArch64 today:
