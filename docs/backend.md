@@ -4,9 +4,10 @@
 Fledgling, 4.3 in the self-hosted compiler, 4.4 adds a listing target. Built in Fledgling,
 in `bootstrap/fledgling/target_aarch64.py`: the first area (decision 235: moving
 immediates, temporaries, arithmetic, comparisons, normal form, branches on the
-accumulator) and the second (decision 236: control flow, calls, loads and stores, the
-panic call). `harness/codegen_operations` keeps `codegen.py`'s converted functions free
-of AArch64 text; what is left is frames, slots and data (the third area).
+accumulator), the second (decision 236: control flow, calls, loads and stores, the
+panic call) and the third (decision 237: frames, slots and data). `codegen.py` writes no
+AArch64 text, and `harness/codegen_operations` keeps it that way. The self-hosted
+compiler (4.3) is next.
 
 The code generators (Fledgling's `bootstrap/fledgling/codegen.py`, the self-hosted
 `compiler/lib/codegen.rook`) keep their design: an accumulator, stack slots and pushed
@@ -65,7 +66,7 @@ for a `u64` in a pair. Inside one operation, each target writes its own sequence
 ### Changes to the list as built
 
 4.2 adds these, each found where today's code does something no operation named
-(section 6, point 2). The list is now 51.
+(section 6, point 2). The list is now 59, all in `target_aarch64.py`.
 
 | Added | Why | Decision |
 |---|---|---|
@@ -75,7 +76,19 @@ for a `u64` in a pair. Inside one operation, each target writes its own sequence
 | `store_at_second` | stores a word where the second operand points; `store(width)` (a builtin) has the value in the second operand and the address in the accumulator | 236 |
 | `element_address(size, index, base, into)` | `load_element` and `store_element`: base plus index times size | 236 |
 
-`load` takes an offset and a role (`load(bits, offset, role)`); a load narrower than 64
+| `move(into, source)` | a parameter from its argument register into the accumulator; a dispatcher keeping its payload's address (the plan's `move`, kept beside `move_to_second`) | 237 |
+| `offset_address(into, base, offset)` | a dispatcher or start stub passing a struct argument as the address of its words in the payload | 237 |
+| `branch_unless(role, value, label)` | a dispatcher choosing the handler by its number | 237 |
+| `store_tag(tag)`, `clear_word(offset)` | an enum value's tag, and the words its variant does not use set to zero | 237 |
+| `copy_words(n)` | a struct copied from one address to another | 237 |
+| `begin_function(symbol)`, `jump(symbol)` | a function's start (global, aligned, labelled); a dispatcher's tail call into a handler | 237 |
+| `literal_pool` | the constants of large loads, kept after each function so they stay in a load's reach | 237 |
+| `ascii(text, label)`, `comment(text)` | panic messages and file names; the comments the output has always had | 237 |
+
+Three of the agreed operations were not needed: `call_indirect` (Fledgling makes no
+indirect call), `wrap` (`normalise` already keeps the low bits) and the handler-table
+entry (`words`). `load` takes an offset, a role and a base (`load(bits, offset, role,
+base)`); a load narrower than 64
 bits zero-extends, so it needs no `signed`. The panic stub's call is `call_panic(file,
 length, line)`.
 
