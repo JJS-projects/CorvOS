@@ -36,7 +36,7 @@ ones pushed since its loop began.
 import os
 
 from . import syntax as S
-from .rtypes import BOOL, UNIT, is_aggregate, is_enum, is_int, words
+from .rtypes import BOOL, INT_TYPES, UNIT, is_aggregate, is_enum, is_int, words
 from .target_aarch64 import AArch64
 
 PANIC_MESSAGES = {
@@ -51,9 +51,9 @@ PANIC_MESSAGES = {
 CONDITIONS = {"==": "eq", "!=": "ne", "<": "below", "<=": "below_eq", ">": "above", ">=": "above_eq"}
 
 
-LOAD_INSNS = {"load8": "ldrb w0", "load16": "ldrh w0", "load32": "ldr w0", "load64": "ldr x0"}
-STORE_INSNS = {"store8": "strb w1", "store16": "strh w1", "store32": "str w1",
-               "store64": "str x1"}
+# The width of each builtin load and store (each is exactly one access).
+LOAD_BITS = {"load8": 8, "load16": 16, "load32": 32, "load64": 64}
+STORE_BITS = {"store8": 8, "store16": 16, "store32": 32, "store64": 64}
 
 
 def generate(program):
@@ -209,12 +209,9 @@ class Gen:
         self.emit(f"add x0, x0, :lo12:{label}")
 
     def call_panic(self, line):
-        """x0, x1 hold the message's address and length; never returns."""
+        """arg0 and arg1 hold the message's address and length; never returns."""
         path = self.fn.file or "<input>"
-        self.emit(f"adr x2, {self.file_label(path)}")
-        self.emit(f"mov x3, #{len(os.path.basename(path))}")
-        self.emit(f"ldr x4, ={line}")
-        self.emit("bl rook_panic")
+        self.t.call_panic(self.file_label(path), len(os.path.basename(path)), line)
 
     def function(self, fn):
         self.fn = fn
@@ -285,14 +282,15 @@ class Gen:
         self.emit("sub x17, x29, x17")
         return "[x17]"
 
-    def load_slot(self, slot, reg="x0"):
-        self.emit(f"ldr {reg}, {self.slot_operand(slot)}")
+    def load_slot(self, slot, role="acc"):
+        self.emit(f"ldr {self.t.reg(role)}, {self.slot_operand(slot)}")
 
     def store_slot(self, slot):
         self.emit(f"str x0, {self.slot_operand(slot)}")
 
-    def region_addr(self, slot, nwords, reg="x0"):
-        """Address of the `nwords` slots starting at `slot` (the lowest address)."""
+    def region_addr(self, slot, nwords, role="acc"):
+        """Address of the `nwords` slots starting at `slot` (the lowest address), into `role`."""
+        reg = self.t.reg(role)
         offset = 8 * (slot + nwords)
         if offset <= 4095:
             self.emit(f"sub {reg}, x29, #{offset}")
@@ -319,7 +317,7 @@ class Gen:
         """Jump out to a loop label, popping temporaries pushed since the loop began."""
         target, depth = self.loops[label][:2], self.loops[label][2]
         if self.depth > depth:
-            self.emit(f"add sp, sp, #{16 * (self.depth - depth)}")
+            self.t.drop_temps(self.depth - depth)
         return target
 
     def panic_branch(self, cond, kind, pos):
@@ -337,7 +335,7 @@ class Gen:
         if isinstance(s, S.Decl):
             self.expr(s.init)
             if is_aggregate(s.init.ty):
-                self.region_addr(s.slot, s.init.ty.words, "x1")
+                self.region_addr(s.slot, s.init.ty.words, "second")
                 self.copy_words(s.init.ty.words)
             else:
                 self.store_slot(s.slot)
@@ -350,21 +348,21 @@ class Gen:
                 self.expr(s.value)
                 self.push()
                 self.addr(target)
-                self.emit("mov x1, x0")
+                self.t.move_to_second()
                 self.pop("acc")
                 if is_aggregate(target.ty):
                     self.copy_words(target.ty.words)
                 else:
-                    self.emit("str x0, [x1]")
+                    self.t.store_at_second()
         elif isinstance(s, S.ExprStmt):
             self.expr(s.expr)
         elif isinstance(s, S.If):
             else_label = self.new_label("else")
             end_label = self.new_label("endif")
             self.expr(s.cond)
-            self.emit(f"cbz x0, {else_label}")
+            self.t.branch_if_zero(else_label)
             self.block(s.then)
-            self.emit(f"b {end_label}")
+            self.t.branch(end_label)
             self.label(else_label)
             if isinstance(s.else_, S.If):
                 self.stmt(s.else_)
@@ -377,11 +375,11 @@ class Gen:
             self.label(start)
             if s.cond is not None:
                 self.expr(s.cond)
-                self.emit(f"cbz x0, {end}")
+                self.t.branch_if_zero(end)
             self.loops[s.label] = (start, end, self.depth)
             self.block(s.body)
             del self.loops[s.label]
-            self.emit(f"b {start}")
+            self.t.branch(start)
             self.label(end)
         elif isinstance(s, S.ForRange):
             # The end is evaluated once. The variable can't overflow when
@@ -395,22 +393,21 @@ class Gen:
             self.store_slot(s.end_slot)
             self.label(cond)
             self.load_slot(s.slot)
-            self.load_slot(s.end_slot, "x1")
-            self.emit("cmp x0, x1")
-            self.emit(f"{'b.ge' if s.ty.signed else 'b.hs'} {end}")
+            self.load_slot(s.end_slot, "second")
+            self.t.branch_if("above_eq", s.ty.signed, end)
             self.loops[s.label] = (step, end, self.depth)
             self.block(s.body)
             del self.loops[s.label]
             self.label(step)
             self.load_slot(s.slot)
-            self.emit("add x0, x0, #1")
+            self.t.add_imm(1)
             self.store_slot(s.slot)
-            self.emit(f"b {cond}")
+            self.t.branch(cond)
             self.label(end)
         elif isinstance(s, S.Break):
-            self.emit(f"b {self.leave_to(s.label)[1]}")
+            self.t.branch(self.leave_to(s.label)[1])
         elif isinstance(s, S.Continue):
-            self.emit(f"b {self.leave_to(s.label)[0]}")
+            self.t.branch(self.leave_to(s.label)[0])
         elif isinstance(s, S.Match):
             self.match(s)
         elif isinstance(s, S.Unsafe):
@@ -419,9 +416,9 @@ class Gen:
             if s.value is not None:
                 self.expr(s.value)
                 if is_aggregate(s.value.ty):
-                    self.load_slot(self.fn.result_slot, "x1")
+                    self.load_slot(self.fn.result_slot, "second")
                     self.copy_words(s.value.ty.words)
-            self.emit(f"b {self.ret_label}")
+            self.t.branch(self.ret_label)
         else:
             raise AssertionError(f"unknown statement {s!r}")
 
@@ -431,7 +428,7 @@ class Gen:
         if isinstance(e, S.IntLit):
             self.t.load_imm(e.value)
         elif isinstance(e, S.BoolLit):
-            self.emit(f"mov x0, #{int(e.value)}")
+            self.t.load_imm(int(e.value))
         elif isinstance(e, S.StrLit):
             self.string(e.data)
         elif isinstance(e, S.Name):
@@ -447,11 +444,11 @@ class Gen:
             else:
                 self.addr(e)                    # a struct: its address
                 if not is_aggregate(e.ty):
-                    self.emit("ldr x0, [x0]")   # a `mut` number parameter
+                    self.t.load()               # a `mut` number parameter
         elif isinstance(e, S.FieldAccess):
             self.addr(e)
             if not is_aggregate(e.ty):
-                self.emit("ldr x0, [x0]")
+                self.t.load()
         elif isinstance(e, S.StructLit):
             self.struct_lit(e)
         elif isinstance(e, S.MethodCall):
@@ -463,7 +460,7 @@ class Gen:
             self.expr(e.value)
         elif isinstance(e, S.Copy):
             self.addr(e.value)
-            self.region_addr(e.temp, e.ty.words, "x1")
+            self.region_addr(e.temp, e.ty.words, "second")
             self.copy_words(e.ty.words)
             self.region_addr(e.temp, e.ty.words)
         elif isinstance(e, S.Unary):
@@ -477,17 +474,17 @@ class Gen:
             else_label = self.new_label("ifelse")
             end_label = self.new_label("ifend")
             self.expr(e.cond)
-            self.emit(f"cbz x0, {else_label}")
+            self.t.branch_if_zero(else_label)
             self.expr(e.then)
-            self.emit(f"b {end_label}")
+            self.t.branch(end_label)
             self.label(else_label)
             self.expr(e.else_)
             self.label(end_label)
-        elif isinstance(e, S.Call) and e.callee in LOAD_INSNS:
+        elif isinstance(e, S.Call) and e.callee in LOAD_BITS:
             self.expr(e.args[0])
-            self.emit(f"{LOAD_INSNS[e.callee]}, [x0]")         # exactly one access
+            self.t.load(LOAD_BITS[e.callee])                    # exactly one access
         elif isinstance(e, S.Call) and e.callee == "words_of":
-            self.emit(f"mov x0, #{e.words}")
+            self.t.load_imm(e.words)
         elif isinstance(e, S.Call) and e.callee == "store_element":
             self.expr(e.args[0])
             self.push()
@@ -496,67 +493,63 @@ class Gen:
             self.expr(e.args[2])                    # the value (a struct gives its address)
             self.pop("arg2")                          # index
             self.pop("arg3")                          # base
-            self.emit(f"mov x16, #{8 * e.words}")
-            self.emit("mul x2, x2, x16")
-            self.emit("add x1, x3, x2")             # where the slot is
+            self.t.element_address(8 * e.words, "arg2", "arg3", "second")   # where the slot is
             if is_aggregate(e.args[2].ty):
                 self.copy_words(e.words)
             else:
-                self.emit("str x0, [x1]")
+                self.t.store_at_second()
         elif isinstance(e, S.Call) and e.callee == "load_element":
             self.expr(e.args[0])
             self.push()
             self.expr(e.args[1])
             self.pop("arg1")                          # base
-            self.emit(f"mov x16, #{8 * e.words}")
-            self.emit("mul x0, x0, x16")
-            self.emit("add x0, x1, x0")             # where the slot is
+            self.t.element_address(8 * e.words, "acc", "arg1", "acc")      # where the slot is
             if is_aggregate(e.ty):
-                self.region_addr(e.temp, e.words, "x1")
+                self.region_addr(e.temp, e.words, "second")
                 self.copy_words(e.words)
                 self.region_addr(e.temp, e.words)
             else:
-                self.emit("ldr x0, [x0]")
+                self.t.load()
         elif isinstance(e, S.Call) and e.callee == "watch":
             self.expr(e.args[0])
             self.push()
             self.expr(e.args[1])
-            self.emit("mov x1, x0")                 # who to tell
+            self.t.move_to_second()                 # who to tell
             self.pop("acc")                          # the actor watched
-            self.emit(f"mov x2, #{e.number}")       # the number of `restarted`
-            self.emit(f"mov x3, #{e.stopped}")      # the number of `stopped` plus one (0: none)
-            self.emit("bl raven_watch")
+            self.t.load_imm(e.number, "arg2")       # the number of `restarted`
+            self.t.load_imm(e.stopped, "arg3")      # the number of `stopped` plus one (0: none)
+            self.t.call("raven_watch")
         elif isinstance(e, S.Call) and e.callee == "stop":
             if e.args:
                 self.expr(e.args[0])                # the actor to end, or the domain
                 if is_aggregate(e.args[0].ty):      # a `Domain`: its handle is the word in it (decision 201)
-                    self.emit("ldr x0, [x0]")
-                    self.emit("bl raven_stop_domain")
+                    self.t.load()
+                    self.t.call("raven_stop_domain")
                 else:
-                    self.emit("bl raven_stop")
+                    self.t.call("raven_stop")
             else:
-                self.emit("bl raven_stop_self")
+                self.t.call("raven_stop_self")
         elif isinstance(e, S.Call) and e.callee == "revoke":
-            self.expr(e.args[0])                    # the reference; the new one comes back in x0 (decision 207)
-            self.emit("bl raven_revoke")
+            self.expr(e.args[0])                    # the reference; the new one comes back (decision 207)
+            self.t.call("raven_revoke")
         elif isinstance(e, S.Call) and e.callee == "actor_address":
             self.expr(e.args[0])                    # a reference: the address is its low 32 bits, the generation the high
-            self.emit("mov w0, w0")
+            self.t.normalise(INT_TYPES["u32"])
         elif isinstance(e, S.Call) and e.callee == "actor_reference":
             self.expr(e.args[0])                    # the whole word: address and generation (decision 197)
         elif isinstance(e, S.Call) and e.callee == "handler_number":
-            self.emit(f"mov x0, #{e.number}")
-        elif isinstance(e, S.Call) and e.callee in STORE_INSNS:
+            self.t.load_imm(e.number)
+        elif isinstance(e, S.Call) and e.callee in STORE_BITS:
             self.expr(e.args[0])
             self.push()
             self.expr(e.args[1])
-            self.emit("mov x1, x0")
+            self.t.move_to_second()
             self.pop("acc")
-            self.emit(f"{STORE_INSNS[e.callee]}, [x0]")
+            self.t.store(STORE_BITS[e.callee])
         elif isinstance(e, S.Call) and e.callee == "panic":
             self.expr(e.args[0])                                # a Bytes value's address
-            self.emit("ldr x1, [x0, #8]")
-            self.emit("ldr x0, [x0]")
+            self.t.load(64, 8, "arg1")                          # its length ...
+            self.t.load()                                       # ... and its bytes' address
             self.call_panic(e.pos.line)
         elif isinstance(e, S.Call):
             self.call(e.callee, None, e.args, e.ty, e.temp)
@@ -564,7 +557,7 @@ class Gen:
             self.load_slot(self.fn.self_slot)
         elif isinstance(e, S.SelfRef):
             self.load_slot(self.fn.self_slot)       # the actor's fields' address ...
-            self.emit("bl raven_self")              # ... and Raven adds the generation (decision 197)
+            self.t.call("raven_self")               # ... and Raven adds the generation (decision 197)
         elif isinstance(e, S.Narrow):
             self.expr(e.value)                      # the same reference
         elif isinstance(e, S.Spawn):
@@ -586,46 +579,42 @@ class Gen:
         self.store_slot(m.subject_slot)
         else_label = None
         if is_enum(ty):
-            self.emit("ldr x16, [x0]")                  # the tag
+            self.t.load_tag()
             for arm, label in zip(m.arms, labels):
                 for p in arm.patterns:
-                    self.emit(f"cmp x16, #{p.variant.tag}")
-                    self.emit(f"b.eq {label}")
+                    self.t.branch_if_tag(p.variant.tag, label)
         else:
             signed = is_int(ty) and ty.signed
-            below = "b.lt" if signed else "b.lo"
             for arm, label in zip(m.arms, labels):
                 if arm.patterns is None:
                     else_label = label
                     continue
                 for p in arm.patterns:
                     self.t.load_imm(p.lo, "second")
-                    self.emit("cmp x0, x1")
                     if p.hi == p.lo + 1:
-                        self.emit(f"b.eq {label}")
+                        self.t.branch_if("eq", signed, label)
                         continue
-                    # A range: lo <= x0 < hi. (hi is a value of the type, so
-                    # it can always be loaded and compared.)
+                    # A range: lo <= the subject < hi. (hi is a value of the type,
+                    # so it can always be loaded and compared.)
                     outside = self.new_label("outside")
-                    self.emit(f"{below} {outside}")
+                    self.t.branch_if("below", signed, outside)
                     self.t.load_imm(p.hi, "second")
-                    self.emit("cmp x0, x1")
-                    self.emit(f"{below} {label}")
+                    self.t.branch_if("below", signed, label)
                     self.label(outside)
         if else_label is not None:
-            self.emit(f"b {else_label}")
+            self.t.branch(else_label)
         else:
             # The checker proved every value is matched, so this is never reached.
-            self.emit("brk #0x52")
+            self.t.trap(0x52)
         for arm, label in zip(m.arms, labels):
             self.label(label)
             for p in arm.patterns or []:
                 for slot, offset, agg in p.slots:
                     self.load_slot(m.subject_slot)
                     if agg:
-                        self.emit(f"add x0, x0, #{8 * offset}")     # lent: its address
+                        self.t.add_imm(8 * offset)                  # lent: its address
                     else:
-                        self.emit(f"ldr x0, [x0, #{8 * offset}]")
+                        self.t.load(64, 8 * offset)
                     self.store_slot(slot)
             if isinstance(arm.body, S.Block):
                 self.block(arm.body)
@@ -633,14 +622,14 @@ class Gen:
                 self.stmt(arm.body)
             else:
                 self.expr(arm.body)
-            self.emit(f"b {end}")
+            self.t.branch(end)
         self.label(end)
 
     def variant_value(self, temp, ty, variant):
         """Write `variant`'s tag into the enum value at `temp`, and zero the
         words its fields don't use."""
         used = 1 + sum(words(fty) for _, fty in variant.fields)
-        self.region_addr(temp, ty.words, "x1")
+        self.region_addr(temp, ty.words, "second")
         self.emit(f"mov x16, #{variant.tag}")
         self.emit("str x16, [x1]")
         for i in range(used, ty.words):
@@ -649,7 +638,7 @@ class Gen:
     # ---- structs -------------------------------------------------------
 
     def addr(self, e):
-        """Put the address of a place (or of a struct value) in x0."""
+        """Put the address of a place (or of a struct value) in the accumulator."""
         if isinstance(e, S.Name) and (e.const_str is not None or e.variant is not None):
             self.expr(e)                            # a constant or variant: a new value
         elif isinstance(e, S.Name):
@@ -669,7 +658,7 @@ class Gen:
                 self.addr(e.obj)
             offset, _ = e.struct.offset(e.field)
             if offset:
-                self.emit(f"add x0, x0, #{8 * offset}")
+                self.t.add_imm(8 * offset)
         else:
             self.expr(e)                            # a fresh struct: already an address
 
@@ -688,20 +677,20 @@ class Gen:
                 n += 1
             for i in reversed(range(n)):
                 self.pop(f"arg{i}")
-            self.emit(f"bl {e.new_sig.decl.symbol}")
+            self.t.call(e.new_sig.decl.symbol)
             self.region_addr(e.temp, st.words)
             return
         owner = e.variant if e.variant is not None else st
         for (name, value, _), (_, fty) in zip(e.fields, owner.fields):
             offset, _ = owner.offset(name)
             self.expr(value)
-            self.region_addr(e.temp, st.words, "x1")
+            self.region_addr(e.temp, st.words, "second")
             if offset:
-                self.emit(f"add x1, x1, #{8 * offset}")
+                self.t.add_imm(8 * offset, "second")
             if is_aggregate(fty):
                 self.copy_words(fty.words)
             else:
-                self.emit("str x0, [x1]")
+                self.t.store_at_second()
         if e.variant is not None:
             self.variant_value(e.temp, st, e.variant)
         self.region_addr(e.temp, st.words)
@@ -723,61 +712,61 @@ class Gen:
         devices = 0                     # bit i: words i and i+1 are an `Mmio`, whose pages a domain is given (decision 182)
         if e.domain is not None:
             self.expr(e.domain)         # a `Domain` is a struct of one word: the address of its value
-            self.emit("ldr x0, [x0]")   # ... and the word is the domain's handle (decision 201)
+            self.t.load()               # ... and the word is the domain's handle (decision 201)
             self.push()
         for arg in e.args:
             self.expr(arg)
             n = words(arg.ty)
-            self.region_addr(e.args_slot, e.args_words - at, "x1")
+            self.region_addr(e.args_slot, e.args_words - at, "second")
             if is_aggregate(arg.ty):
                 self.copy_words(n)
                 if arg.ty.name == "Mmio" and e.actor.decl.separate:
                     devices |= 1 << at
             else:
-                self.emit("str x0, [x1]")
+                self.t.store_at_second()
             at += n
-        self.emit(f"mov x0, #{e.actor.words}")
-        self.emit(f"adr x1, {S.asm_name(e.actor.name)}__Dispatch")
-        self.emit(f"adr x2, {S.asm_name(e.actor.name)}__Start")
-        self.region_addr(e.args_slot, e.args_words, "x3")
-        self.emit(f"mov x4, #{e.args_words}")
+        self.t.load_imm(e.actor.words, "arg0")
+        self.t.address_of(f"{S.asm_name(e.actor.name)}__Dispatch", "arg1")
+        self.t.address_of(f"{S.asm_name(e.actor.name)}__Start", "arg2")
+        self.region_addr(e.args_slot, e.args_words, "arg3")
+        self.t.load_imm(e.args_words, "arg4")
         # an actor in a domain of its own is made by a different call (decision 175)
         if e.actor.decl.separate:
-            self.emit(f"mov x5, #{devices}")
+            self.t.load_imm(devices, "arg5")
             if e.domain is not None:
                 self.pop("arg6")          # the domain it goes in, or 0: a domain of its own (decision 201)
             else:
-                self.emit("mov x6, #0")
-        self.emit("bl raven_spawn_separate" if e.actor.decl.separate else "bl raven_spawn_actor")
+                self.t.load_imm(0, "arg6")
+        self.t.call("raven_spawn_separate" if e.actor.decl.separate else "raven_spawn_actor")
 
     def send(self, e):
         """`raven_send(target, handler number, payload, words)`: the arguments are laid
         out as words in the sender's frame (a struct or enum copied in), and Raven copies
         them into the target's mailbox, or drops the message if the mailbox is full. A
         `reliable` handler calls `raven_send_reliable` instead, which writes a `Sent` to
-        the address in x8 rather than dropping."""
+        the address in the result register rather than dropping."""
         self.expr(e.obj)
         self.push()
         at = 0
         for arg in e.args:
             self.expr(arg)
             n = words(arg.ty)
-            self.region_addr(e.payload, e.payload_words - at, "x1")   # where word `at` goes
+            self.region_addr(e.payload, e.payload_words - at, "second")   # where word `at` goes
             if is_aggregate(arg.ty):
                 self.copy_words(n)
             else:
-                self.emit("str x0, [x1]")
+                self.t.store_at_second()
             at += n
         self.pop("acc")
-        self.emit(f"mov x1, #{e.handler_index}")
-        self.region_addr(e.payload, e.payload_words, "x2")
-        self.emit(f"mov x3, #{e.payload_words}")
+        self.t.load_imm(e.handler_index, "arg1")
+        self.region_addr(e.payload, e.payload_words, "arg2")
+        self.t.load_imm(e.payload_words, "arg3")
         if e.sig.decl.handler == "reliable":
-            self.region_addr(e.temp, e.ty.words, "x8")
-            self.emit("bl raven_send_reliable")
+            self.region_addr(e.temp, e.ty.words, "result")
+            self.t.call("raven_send_reliable")
             self.region_addr(e.temp, e.ty.words)
         else:
-            self.emit("bl raven_send")
+            self.t.call("raven_send")
 
     def call(self, symbol, receiver, args, ret, temp):
         """Call a function or method. Struct arguments are passed by address."""
@@ -799,8 +788,8 @@ class Gen:
         for i in reversed(range(n)):
             self.pop(f"arg{i}")
         if is_aggregate(ret):
-            self.region_addr(temp, ret.words, "x8")
-        self.emit(f"bl {symbol}")
+            self.region_addr(temp, ret.words, "result")
+        self.t.call(symbol)
         if is_aggregate(ret):
             self.region_addr(temp, ret.words)
         elif ret != UNIT:
