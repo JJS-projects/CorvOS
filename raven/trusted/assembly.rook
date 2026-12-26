@@ -40,7 +40,7 @@ pub extern fn domain_report_panic(message: u64, message_length: u64, file: u64, 
 pub extern fn domain_tramp_address() -> u64
 pub extern fn domain_wipe_data(d: u64)
 
-/// Programs for the tests of domains (kernel/test/domain_test.s; only in the Rook test kernel).
+/// Programs for the tests of domains (kernel/arch/aarch64/test/domain_test.s; only in the Rook test kernel).
 pub extern fn dt_program(n: u64) -> u64
 
 /// Cores (kernel/arch/aarch64/start.s, cpu.s, decision 178). `cores_release` lets cores 1 to 3 go; each comes
@@ -86,7 +86,7 @@ pub extern fn spawn_next_core() -> u64
 pub extern fn core_stack_guard(core: u64) -> u64
 
 /// Interrupts and the handler time budget (kernel/arch/aarch64/actors.s,
-/// kernel/panic.s, decisions 133 and 134). `timer_arm` interrupts after that many counter
+/// kernel/arch/aarch64/panic.s, decisions 133 and 134). `timer_arm` interrupts after that many counter
 /// ticks and `timer_disarm` cancels it; `irq_enable_source` and `irq_take_pending` work
 /// the interrupt controller. `handler_table_*` bound the table Fledgling writes of every
 /// handler, five words each. `rook_budget_panic` takes the addresses of two `Bytes` values.

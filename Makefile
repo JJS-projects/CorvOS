@@ -1,6 +1,11 @@
 # CorvOS build. Run `make help` for the list of targets.
 
-CROSS   ?= aarch64-linux-gnu-
+# The architecture (porting plan phase 3, decision 232): kernel/arch/$(ARCH)/arch.mk gives the cross prefix, QEMU,
+# the assembler's flags and the kernel's sources in link order.
+ARCH    ?= aarch64
+ARCH_MK := kernel/arch/$(ARCH)/arch.mk
+include $(ARCH_MK)
+export QEMU
 AS      := $(CROSS)as
 LD      := $(CROSS)ld
 OBJCOPY := $(CROSS)objcopy
@@ -12,13 +17,14 @@ BUILD   := build
 # which the kernel's .s files pull in with `.include "board.inc"`.
 BOARD   ?= pizero2w
 BOARD_INC := kernel/board/$(BOARD)/board.inc
-ASFLAGS := -march=armv8-a -I kernel/board/$(BOARD)
+ASFLAGS := $(ARCH_ASFLAGS) -I kernel/board/$(BOARD)
 LDFLAGS := -T kernel/link.ld --no-warn-rwx-segments
 
 FLEDGLING_SRCS := $(wildcard bootstrap/fledgling/*.py)
 FLEDGLING      := PYTHONPATH=bootstrap PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m fledgling
 
-SRCS := $(wildcard kernel/arch/aarch64/*.s) kernel/panic.s kernel/test_hooks.s
+# The board's own assembly, if it has any, comes after the architecture's.
+SRCS := $(ARCH_SRCS) $(wildcard kernel/board/$(BOARD)/*.s)
 
 # Raven's Rook code: everything under raven/, compiled as one program.
 # Only raven/trusted/ may use `unsafe` and `extern fn` (decision 90).
@@ -32,7 +38,7 @@ RAVEN_OBJ     := $(BUILD)/raven/raven.o
 #   rooktest test build that runs a compiled Rook program's test_main()
 NORMAL_OBJS := $(SRCS:%.s=$(BUILD)/normal/%.o) $(RAVEN_OBJ)
 FAULT_OBJS  := $(SRCS:%.s=$(BUILD)/fault/%.o) $(RAVEN_OBJ)
-ROOKTEST_KERNEL_OBJS := $(SRCS:%.s=$(BUILD)/rooktest/%.o) $(BUILD)/rooktest/kernel/test/print.o $(BUILD)/rooktest/kernel/test/domain_test.o
+ROOKTEST_KERNEL_OBJS := $(SRCS:%.s=$(BUILD)/rooktest/%.o) $(ARCH_TEST_SRCS:%.s=$(BUILD)/rooktest/%.o)
 
 KERNEL       := $(BUILD)/kernel8.img
 FAULT_KERNEL := $(BUILD)/fault/kernel8.img
@@ -57,15 +63,15 @@ all: $(KERNEL)
 # Every generated file depends on this Makefile, so changing a flag or a rule
 # (or switching to a branch that has) rebuilds it instead of reusing objects
 # built the old way.
-$(BUILD)/normal/%.o: %.s $(BOARD_INC) Makefile
+$(BUILD)/normal/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) -o $@ $<
 
-$(BUILD)/fault/%.o: %.s $(BOARD_INC) Makefile
+$(BUILD)/fault/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) --defsym FAULT_TEST=1 -o $@ $<
 
-$(BUILD)/rooktest/%.o: %.s $(BOARD_INC) Makefile
+$(BUILD)/rooktest/%.o: %.s $(BOARD_INC) $(ARCH_MK) Makefile
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) --defsym ROOK_TEST=1 -o $@ $<
 

@@ -16,7 +16,7 @@ architecture, and an AArch64 backend in both compilers. Everything runs in QEMU'
 | Board | `raven/trusted/board.rook`, `kernel/board/$(BOARD)/` | another board with the same architecture |
 | Architecture | `kernel/arch/$(ARCH)/`, the externs of `raven/trusted/assembly.rook`, `raven/trusted/arch.rook` | another instruction set |
 | Backend | `target_$(ARCH)` in each compiler | another instruction set |
-| Harness | the architecture table in `tests/run_tests.py` and the Makefile | another QEMU binary, machine or cross toolchain |
+| Harness | `kernel/arch/$(ARCH)/arch.mk` (3.1) and the architecture table in `tests/run_tests.py` | another QEMU binary, machine or cross toolchain |
 
 Raven's Rook code above these layers is the same on every port.
 
@@ -77,7 +77,7 @@ decision 222; its code, as macros, in 1.3, decision 225). The facts a board supp
   | `board_cores_release entry, a, n` | `cores_release` (`start.s`) | sends cores 1 to 3 to `x<entry>` |
 
   `harness/board_macros` fails if `board.inc` lacks one of these, or if a kernel file other
-  than `board.inc` names one of the registers behind them. The test probes in `kernel/test/`
+  than `board.inc` names one of the registers behind them. The test probes in `kernel/arch/aarch64/test/`
   may (`probe_irq_registers` enables a UART line by hand). The macros are shaped by this
   board: a board with a GIC would read and end an interrupt by its number, and the
   peripheral sources are a 32-bit mask of lines 32 to 63. Those shapes are open to change
@@ -144,7 +144,7 @@ Running code in a protection domain (user mode, its own address space) and getti
 | `domain_tramp_address() -> u64` | where Raven keeps a stopped domain's registers (kernel only) | tests only (`trusted/domain_fault_tramp`) |
 | `domain_report(message)` | prints `Raven: panic: <message>` for a domain that failed | `mailbox.rook` |
 | `domain_report_panic(message, length, file, file_length, line)` | prints what a panic prints, for a panic inside a domain, and returns; preserves the registers it uses | `mailbox.rook` |
-| `dt_program(n) -> u64` | the address of test program `n` (`kernel/test/domain_test.s`, test kernels only) | tests only (`trusted/domain_*`) |
+| `dt_program(n) -> u64` | the address of test program `n` (`kernel/arch/aarch64/test/domain_test.s`, test kernels only) | tests only (`trusted/domain_*`) |
 
 #### Address spaces
 
@@ -266,7 +266,11 @@ including the checked arithmetic that panics on overflow.
 [porting-plan.md](porting-plan.md)):
 
 1. a target in each compiler (`target_$(ARCH)`), meeting the backend contract;
-2. `kernel/arch/$(ARCH)/`, meeting the architecture contract;
+2. `kernel/arch/$(ARCH)/`, meeting the architecture contract, with an `arch.mk` that gives
+   the build its cross prefix (`CROSS`), QEMU binary (`QEMU`), assembler flags
+   (`ARCH_ASFLAGS`) and the kernel's assembly in link order (`ARCH_SRCS`, and the test
+   probes in `ARCH_TEST_SRCS`); `make ARCH=<arch>` picks it (3.1, decision 232), and
+   `harness/arch_sources` checks that the lists name every `.s` of the directory once;
 3. a board, meeting the board contract;
 4. a row in the harness's architecture table.
 

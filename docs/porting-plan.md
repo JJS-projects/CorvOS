@@ -13,7 +13,7 @@ rest is derived and open to review. The contract it produces is
 | 0 | Groundwork: decision 220, this plan, `tools/image-identity.py`, the skeleton of [porting.md](porting.md) | done (#98) |
 | 1 | A board layer | 1.1 done (#99, decision 221); 1.2 done (#100, decision 222); the compiler programs and the board (#101, decision 223); 1.3: the mailbox test (#102, decision 224), then the board macros (#103, decision 225): done |
 | 2 | The architecture contract | 2.1 (the contract written, decision 226) and 2.2 (the AArch64 names out of Rook code, decision 229): done |
-| 3 | A harness that knows about architectures | not started |
+| 3 | A harness that knows about architectures | 3.1 (the Makefile, decision 232) in review |
 | 4 | The thin emit layer, in both compilers | not started; **4.1 goes to the owner before anything is built** |
 
 A handheld on the ESP32-S31 is proposed in [handheld.md](handheld.md) (decision 230). The owner settled its route (decision 231): the first port is still RV64 on QEMU's `virt` machine, as below; RV32 follows, sharing one RISC-V backend, with each `u64` in a pair of registers and Rook unchanged. Phases 3 and 4 do not change.
@@ -174,6 +174,15 @@ and `shr 21` out of Raven's Rook files.
     Their generators, `tools/asmdump-cases.py` and `tools/separate-cases.py`, write there.
   - `harness/machines` checks the machines of each architecture.
 - **Proof:** the same tests run, on the same machines, with the same results.
+
+*Built in 3.1 (decision 232):* the Makefile part. `ARCH ?= aarch64` includes
+`kernel/arch/$(ARCH)/arch.mk`, which gives `CROSS`, `QEMU`, `ARCH_ASFLAGS` and the sources.
+The sources are a list in link order, not a wildcard, because the image is laid out in that
+order; `harness/arch_sources` checks the list against the directory. `kernel/panic.s`,
+`kernel/test_hooks.s` and `kernel/test/` are AArch64 assembly, so they moved into
+`kernel/arch/aarch64/` (the probes to its `test/`). The board's own `.s` files, if it gets
+any, follow the architecture's. `link.ld` stays in `kernel/`: its load address is the
+board's, so it moves with the second board. The harness's table is 3.2.
 
 ## Phase 4: the thin emit layer, in both compilers (6–8 PRs; about one milestone)
 

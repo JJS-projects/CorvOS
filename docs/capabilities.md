@@ -104,7 +104,7 @@ test for this is `rook/watch_basic`; the compile-time limits are the `error/watc
   coverage, not a proof), Raven's `unsafe` Rook code, and the assembly. A compiler bug, or
   untrusted code compiled by something else, would not be covered.
 - **The test build's `print` functions.** `print_u64` and friends write to the UART directly
-  and exist only in test images (`kernel/test/print.s`). A test program can import them, so in
+  and exist only in test images (`kernel/arch/aarch64/test/print.s`). A test program can import them, so in
   the test build they are ambient. They do not exist in the real kernel. The demo's shell does
   not import them.
 - **Denial of service.** A runaway or panicking actor is restarted, not halted (decisions 133,

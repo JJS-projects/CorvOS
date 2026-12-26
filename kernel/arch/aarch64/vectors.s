@@ -61,7 +61,7 @@ irq_entry:
 1:  board_mailbox_take 0, 1, 2, 3f      // x2 = 16 * core
 .ifdef ROOK_TEST
     ldr     x0, =test_mailbox_counts    // the test builds count each core's mailbox interrupts (decision 224), read by
-    add     x0, x0, x2, lsr #1          // test_mailbox_interrupts (kernel/test/print.s): this core's word, 8 * core on
+    add     x0, x0, x2, lsr #1          // test_mailbox_interrupts (kernel/arch/aarch64/test/print.s): this core's word, 8 * core on
     ldr     x1, [x0]                    // (x2 is 16 * core); only this core writes it
     add     x1, x1, #1
     str     x1, [x0]
