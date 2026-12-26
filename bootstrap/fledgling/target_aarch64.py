@@ -11,8 +11,8 @@ existed (porting plan 4.2): the hosted `asmdump` cases and the byte-identical im
 it. So an operation's boundaries follow today's instruction sequences (backend.md
 section 4).
 
-Built so far (4.2, the first area): moving an immediate, the second operand, temporaries,
-arithmetic, comparisons, branches on the accumulator and normal form. The rest of `codegen.py` still writes its own text until the
+Built so far (4.2, the first two areas): moving values, temporaries, arithmetic, comparisons,
+normal form, control flow and calls. The rest of `codegen.py` still writes its own text until the
 later 4.2 PRs move it here.
 """
 
@@ -32,6 +32,8 @@ UNSIGNED_CONDITIONS = {"eq": "eq", "ne": "ne", "below": "lo", "below_eq": "ls", 
                        "above_eq": "hs"}
 
 SIGN_EXTEND = {8: "sxtb", 16: "sxth", 32: "sxtw"}
+LOADS = {8: "ldrb", 16: "ldrh", 32: "ldr"}
+STORES = {8: "strb", 16: "strh", 32: "str", 64: "str"}
 
 
 class AArch64:
@@ -40,6 +42,10 @@ class AArch64:
 
     def emit(self, text):
         self.g.emit(text)
+
+    def reg(self, role):
+        """The register of `role`, for the code generator's parts not yet converted."""
+        return ROLES[role]
 
     def panic(self, branch, kind, pos):
         """Branch to a new panic stub of `kind` (`branch` is e.g. "b.cs", "cbnz x16")."""
@@ -62,6 +68,39 @@ class AArch64:
         """The accumulator into the second operand."""
         self.emit("mov x1, x0")
 
+    def address_of(self, symbol, role="acc"):
+        """The address of `symbol` (code or data near it) into `role`."""
+        self.emit(f"adr {ROLES[role]}, {symbol}")
+
+    def add_imm(self, value, role="acc"):
+        """role += value, unchecked: an offset into a value, or a counter that cannot overflow."""
+        self.emit(f"add {ROLES[role]}, {ROLES[role]}, #{value}")
+
+    def load(self, bits=64, offset=0, role="acc"):
+        """The `bits`-wide value at the accumulator's address plus `offset` into `role`, zero-extended,
+        in exactly one access."""
+        if bits < 64:
+            assert offset == 0 and role == "acc"
+            self.emit(f"{LOADS[bits]} w0, [x0]")
+        elif offset:
+            self.emit(f"ldr {ROLES[role]}, [x0, #{offset}]")
+        else:
+            self.emit(f"ldr {ROLES[role]}, [x0]")
+
+    def store(self, bits):
+        """The second operand's low `bits` to the accumulator's address, in exactly one access."""
+        self.emit(f"{STORES[bits]} {'x1' if bits == 64 else 'w1'}, [x0]")
+
+    def store_at_second(self):
+        """The accumulator (a word) to the second operand's address."""
+        self.emit("str x0, [x1]")
+
+    def element_address(self, size, index, base, into):
+        """into = base + index * size (`index`, `base`, `into` are roles; `index` is overwritten)."""
+        self.emit(f"mov x16, #{size}")
+        self.emit(f"mul {ROLES[index]}, {ROLES[index]}, x16")
+        self.emit(f"add {ROLES[into]}, {ROLES[base]}, {ROLES[index]}")
+
     def push_temp(self):
         """Push the accumulator as a temporary (16 bytes, keeping sp aligned)."""
         self.emit("str x0, [sp, #-16]!")
@@ -70,13 +109,54 @@ class AArch64:
         """Pop the last temporary into `role`."""
         self.emit(f"ldr {ROLES[role]}, [sp], #16")
 
+    def drop_temps(self, count):
+        """Drop the last `count` temporaries (a `break` or `continue` leaving a value half made)."""
+        self.emit(f"add sp, sp, #{16 * count}")
+
     # ---- branches --------------------------------------------------------
+
+    def branch(self, label):
+        self.emit(f"b {label}")
+
+    def branch_if(self, condition, signed, label):
+        """Branch to `label` if `accumulator condition second` holds."""
+        cond = (SIGNED_CONDITIONS if signed else UNSIGNED_CONDITIONS)[condition]
+        self.emit("cmp x0, x1")
+        self.emit(f"b.{cond} {label}")
+
+    def load_tag(self):
+        """An enum value's tag (its first word, at the accumulator's address) into a scratch register,
+        for branch_if_tag."""
+        self.emit("ldr x16, [x0]")
+
+    def branch_if_tag(self, tag, label):
+        """Branch to `label` if the tag load_tag loaded is `tag`."""
+        self.emit(f"cmp x16, #{tag}")
+        self.emit(f"b.eq {label}")
 
     def branch_if_zero(self, label):
         self.emit(f"cbz x0, {label}")
 
     def branch_if_nonzero(self, label):
         self.emit(f"cbnz x0, {label}")
+
+    # ---- calls -----------------------------------------------------------
+
+    def call(self, symbol):
+        """Call `symbol`: arguments in arg0 ... arg7, a struct result's address in `result`; the
+        accumulator holds a number's result after."""
+        self.emit(f"bl {symbol}")
+
+    def call_panic(self, file_label, file_length, line):
+        """Call `rook_panic`: the message's address and length are in arg0 and arg1; never returns."""
+        self.emit(f"adr x2, {file_label}")
+        self.emit(f"mov x3, #{file_length}")
+        self.emit(f"ldr x4, ={line}")
+        self.emit("bl rook_panic")
+
+    def trap(self, code):
+        """Stop here: code that the checker proved is never reached (`code` tells which)."""
+        self.emit(f"brk #{code:#x}")
 
     # ---- normal form -----------------------------------------------------
 

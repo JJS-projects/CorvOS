@@ -1,11 +1,12 @@
 # The backend contract: register roles and operations
 
 **State: agreed by the owner (decision 234, porting plan 4.1).** Phase 4.2 builds it in
-Fledgling, 4.3 in the self-hosted compiler, 4.4 adds a listing target. Built in Fledgling
-(4.2, first area, decision 235): `bootstrap/fledgling/target_aarch64.py` holds `load_imm`,
-`move_to_second`, `push_temp`, `pop_temp`, the checked and unchecked arithmetic,
-`check_fits`, `normalise`, `compare_set`, `branch_if_zero` and `branch_if_nonzero`;
-`harness/codegen_operations` keeps `codegen.py`'s converted functions free of AArch64 text.
+Fledgling, 4.3 in the self-hosted compiler, 4.4 adds a listing target. Built in Fledgling,
+in `bootstrap/fledgling/target_aarch64.py`: the first area (decision 235: moving
+immediates, temporaries, arithmetic, comparisons, normal form, branches on the
+accumulator) and the second (decision 236: control flow, calls, loads and stores, the
+panic call). `harness/codegen_operations` keeps `codegen.py`'s converted functions free
+of AArch64 text; what is left is frames, slots and data (the third area).
 
 The code generators (Fledgling's `bootstrap/fledgling/codegen.py`, the self-hosted
 `compiler/lib/codegen.rook`) keep their design: an accumulator, stack slots and pushed
@@ -60,6 +61,23 @@ The plan's list (42, counted) becomes 45, from what today's code does:
 **The checked operations are single operations on purpose.** AArch64 checks overflow
 with condition flags; RISC-V has none and needs a short sequence; RV32 needs a longer one
 for a `u64` in a pair. Inside one operation, each target writes its own sequence.
+
+### Changes to the list as built
+
+4.2 adds these, each found where today's code does something no operation named
+(section 6, point 2). The list is now 51.
+
+| Added | Why | Decision |
+|---|---|---|
+| `add_imm(value, role)` | an unchecked offset into a value (a field, a lent arm's binding) or a counter that cannot overflow (`for`'s step) | 236 |
+| `drop_temps(count)` | a `break` or `continue` that leaves a value half made pops the temporaries pushed since its loop began | 236 |
+| `load_tag`, `branch_if_tag(tag, label)` | a `match` on an enum loads the tag once and compares it with each arm's variant | 236 |
+| `store_at_second` | stores a word where the second operand points; `store(width)` (a builtin) has the value in the second operand and the address in the accumulator | 236 |
+| `element_address(size, index, base, into)` | `load_element` and `store_element`: base plus index times size | 236 |
+
+`load` takes an offset and a role (`load(bits, offset, role)`); a load narrower than 64
+bits zero-extends, so it needs no `signed`. The panic stub's call is `call_panic(file,
+length, line)`.
 
 ## 3. Before and after
 

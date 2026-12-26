@@ -1711,9 +1711,8 @@ ROOK_OPERATOR_WORDS = {"and", "or", "xor", "not", "shl", "shr"}
 # The functions of bootstrap/fledgling/codegen.py that still write AArch64 text themselves: they move to
 # target_aarch64.py in the rest of porting plan 4.2, and this set shrinks to nothing.
 CODEGEN_PY_NOT_YET = {
-    "program", "handler_table", "start_stub", "dispatcher", "string", "call_panic", "function", "slot_operand",
-    "load_slot", "store_slot", "region_addr", "copy_words", "leave_to", "stmt", "expr", "match",
-    "variant_value", "addr", "struct_lit", "spawn", "send", "call",
+    "program", "handler_table", "start_stub", "dispatcher", "string", "function", "slot_operand", "load_slot",
+    "store_slot", "region_addr", "copy_words", "variant_value",
 }
 
 
