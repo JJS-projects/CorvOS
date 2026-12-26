@@ -37,6 +37,7 @@ import os
 
 from . import syntax as S
 from .rtypes import BOOL, UNIT, is_aggregate, is_enum, is_int, words
+from .target_aarch64 import AArch64
 
 PANIC_MESSAGES = {
     "overflow": "integer overflow",
@@ -46,11 +47,8 @@ PANIC_MESSAGES = {
     "stack": "stack overflow",
 }
 
-SIGNED_COND = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
-UNSIGNED_COND = {"<": "lo", "<=": "ls", ">": "hi", ">=": "hs"}
-EQ_COND = {"==": "eq", "!=": "ne"}
-SIGN_EXTEND = {8: "sxtb", 16: "sxth", 32: "sxtw"}
-MASK64 = (1 << 64) - 1
+# A comparison operator's condition (docs/backend.md): the target spells it.
+CONDITIONS = {"==": "eq", "!=": "ne", "<": "below", "<=": "below_eq", ">": "above", ">=": "above_eq"}
 
 
 LOAD_INSNS = {"load8": "ldrb w0", "load16": "ldrh w0", "load32": "ldr w0", "load64": "ldr x0"}
@@ -69,6 +67,7 @@ class Gen:
         self.files = {}         # source path -> label of its name, for panics
         self.strings = {}       # bytes -> label of the Bytes value
         self.handlers = []      # (dispatcher symbol, number, "Actor.handler", file, line)
+        self.t = AArch64(self)  # the target: how each operation is spelt (docs/backend.md)
 
     def emit(self, text):
         self.lines.append("    " + text)
@@ -256,7 +255,7 @@ class Gen:
         for i, param in enumerate(fn.params):
             self.emit(f"mov x0, x{first + i}")
             if not (param.type.mut or is_aggregate(param.ty)):
-                self.normalize(param.ty)
+                self.t.normalise(param.ty)
             self.store_slot(param.slot)
 
         self.block(fn.body)
@@ -308,11 +307,12 @@ class Gen:
             self.emit(f"str x16, [{dst}, #{8 * i}]")
 
     def push(self):
-        self.emit("str x0, [sp, #-16]!")
+        self.t.push_temp()
         self.depth += 1
 
-    def pop(self, reg):
-        self.emit(f"ldr {reg}, [sp], #16")
+    def pop(self, role):
+        """Pop the last temporary into `role` ("acc", "second", "arg0" ... "arg7")."""
+        self.t.pop_temp(role)
         self.depth -= 1
 
     def leave_to(self, label):
@@ -322,42 +322,9 @@ class Gen:
             self.emit(f"add sp, sp, #{16 * (self.depth - depth)}")
         return target
 
-    def load_imm(self, value, reg="x0"):
-        value &= MASK64
-        if value < 65536:
-            self.emit(f"mov {reg}, #{value}")
-        else:
-            self.emit(f"ldr {reg}, ={value:#x}")
-
     def panic_branch(self, cond, kind, pos):
         """Emit a branch to a new panic stub. `cond` is e.g. "b.cs", "cbnz x16"."""
-        label = self.new_label(f"panic_{kind}")
-        self.panics.append((label, kind, pos.line))
-        self.emit(f"{cond}, {label}" if cond.startswith("cb") else f"{cond} {label}")
-
-    def normalize(self, ty):
-        """Bring x0 into normal form for `ty` (used after casts and calls)."""
-        if ty == BOOL:
-            self.emit("tst w0, #0xff")
-            self.emit("cset x0, ne")
-        elif is_int(ty) and ty.bits < 64:
-            if ty.signed:
-                self.emit(f"{SIGN_EXTEND[ty.bits]} x0, w0")
-            elif ty.bits == 32:
-                self.emit("mov w0, w0")
-            else:
-                self.emit(f"and x0, x0, #{(1 << ty.bits) - 1:#x}")
-
-    def check_fits(self, ty, pos):
-        """x0 holds an exact result (no 64-bit overflow happened); panic if it
-        doesn't fit in `ty` (bits < 64)."""
-        if ty.signed:
-            self.emit(f"{SIGN_EXTEND[ty.bits]} x16, w0")
-            self.emit("cmp x16, x0")
-            self.panic_branch("b.ne", "overflow", pos)
-        else:
-            self.emit(f"lsr x16, x0, #{ty.bits}")
-            self.panic_branch("cbnz x16", "overflow", pos)
+        self.t.panic(cond, kind, pos)
 
     # ---- statements ----------------------------------------------------
 
@@ -384,7 +351,7 @@ class Gen:
                 self.push()
                 self.addr(target)
                 self.emit("mov x1, x0")
-                self.pop("x0")
+                self.pop("acc")
                 if is_aggregate(target.ty):
                     self.copy_words(target.ty.words)
                 else:
@@ -462,7 +429,7 @@ class Gen:
 
     def expr(self, e):
         if isinstance(e, S.IntLit):
-            self.load_imm(e.value)
+            self.t.load_imm(e.value)
         elif isinstance(e, S.BoolLit):
             self.emit(f"mov x0, #{int(e.value)}")
         elif isinstance(e, S.StrLit):
@@ -474,7 +441,7 @@ class Gen:
             elif e.const_str is not None:
                 self.string(e.const_str.data)
             elif e.const_value is not None:
-                self.load_imm(e.const_value)
+                self.t.load_imm(e.const_value)
             elif e.local.kind == "value":
                 self.load_slot(e.slot)
             else:
@@ -505,7 +472,7 @@ class Gen:
             self.binary(e)
         elif isinstance(e, S.Cast):
             self.expr(e.expr)
-            self.normalize(e.ty)
+            self.t.normalise(e.ty)
         elif isinstance(e, S.IfExpr):
             else_label = self.new_label("ifelse")
             end_label = self.new_label("ifend")
@@ -527,8 +494,8 @@ class Gen:
             self.expr(e.args[1])
             self.push()
             self.expr(e.args[2])                    # the value (a struct gives its address)
-            self.pop("x2")                          # index
-            self.pop("x3")                          # base
+            self.pop("arg2")                          # index
+            self.pop("arg3")                          # base
             self.emit(f"mov x16, #{8 * e.words}")
             self.emit("mul x2, x2, x16")
             self.emit("add x1, x3, x2")             # where the slot is
@@ -540,7 +507,7 @@ class Gen:
             self.expr(e.args[0])
             self.push()
             self.expr(e.args[1])
-            self.pop("x1")                          # base
+            self.pop("arg1")                          # base
             self.emit(f"mov x16, #{8 * e.words}")
             self.emit("mul x0, x0, x16")
             self.emit("add x0, x1, x0")             # where the slot is
@@ -555,7 +522,7 @@ class Gen:
             self.push()
             self.expr(e.args[1])
             self.emit("mov x1, x0")                 # who to tell
-            self.pop("x0")                          # the actor watched
+            self.pop("acc")                          # the actor watched
             self.emit(f"mov x2, #{e.number}")       # the number of `restarted`
             self.emit(f"mov x3, #{e.stopped}")      # the number of `stopped` plus one (0: none)
             self.emit("bl raven_watch")
@@ -584,7 +551,7 @@ class Gen:
             self.push()
             self.expr(e.args[1])
             self.emit("mov x1, x0")
-            self.pop("x0")
+            self.pop("acc")
             self.emit(f"{STORE_INSNS[e.callee]}, [x0]")
         elif isinstance(e, S.Call) and e.callee == "panic":
             self.expr(e.args[0])                                # a Bytes value's address
@@ -632,7 +599,7 @@ class Gen:
                     else_label = label
                     continue
                 for p in arm.patterns:
-                    self.load_imm(p.lo, "x1")
+                    self.t.load_imm(p.lo, "second")
                     self.emit("cmp x0, x1")
                     if p.hi == p.lo + 1:
                         self.emit(f"b.eq {label}")
@@ -641,7 +608,7 @@ class Gen:
                     # it can always be loaded and compared.)
                     outside = self.new_label("outside")
                     self.emit(f"{below} {outside}")
-                    self.load_imm(p.hi, "x1")
+                    self.t.load_imm(p.hi, "second")
                     self.emit("cmp x0, x1")
                     self.emit(f"{below} {label}")
                     self.label(outside)
@@ -720,7 +687,7 @@ class Gen:
                 self.push()
                 n += 1
             for i in reversed(range(n)):
-                self.pop(f"x{i}")
+                self.pop(f"arg{i}")
             self.emit(f"bl {e.new_sig.decl.symbol}")
             self.region_addr(e.temp, st.words)
             return
@@ -778,7 +745,7 @@ class Gen:
         if e.actor.decl.separate:
             self.emit(f"mov x5, #{devices}")
             if e.domain is not None:
-                self.pop("x6")          # the domain it goes in, or 0: a domain of its own (decision 201)
+                self.pop("arg6")          # the domain it goes in, or 0: a domain of its own (decision 201)
             else:
                 self.emit("mov x6, #0")
         self.emit("bl raven_spawn_separate" if e.actor.decl.separate else "bl raven_spawn_actor")
@@ -801,7 +768,7 @@ class Gen:
             else:
                 self.emit("str x0, [x1]")
             at += n
-        self.pop("x0")
+        self.pop("acc")
         self.emit(f"mov x1, #{e.handler_index}")
         self.region_addr(e.payload, e.payload_words, "x2")
         self.emit(f"mov x3, #{e.payload_words}")
@@ -830,39 +797,33 @@ class Gen:
             self.push()
             n += 1
         for i in reversed(range(n)):
-            self.pop(f"x{i}")
+            self.pop(f"arg{i}")
         if is_aggregate(ret):
             self.region_addr(temp, ret.words, "x8")
         self.emit(f"bl {symbol}")
         if is_aggregate(ret):
             self.region_addr(temp, ret.words)
         elif ret != UNIT:
-            self.normalize(ret)
+            self.t.normalise(ret)
 
     def unary(self, e):
         self.expr(e.operand)
-        ty = e.ty
         if e.op == "-":
-            if ty.bits == 64:
-                self.emit("negs x0, x0")
-                self.panic_branch("b.vs", "overflow", e.pos)
-            else:
-                self.emit("neg x0, x0")
-                self.check_fits(ty, e.pos)
-        elif ty == BOOL:
-            self.emit("eor x0, x0, #1")
+            self.t.neg_checked(e.ty, e.pos)
         else:
-            self.emit("mvn x0, x0")
-            self.normalize(ty)
+            self.t.not_(e.ty)
 
     def binary(self, e):
         op = e.op
         if op in ("and", "or") and e.ty == BOOL:
-            # Logical, short-circuit: x0 is already the answer if the left
-            # side decides it.
+            # Logical, short-circuit: the accumulator is already the answer if
+            # the left side decides it.
             end = self.new_label("logic")
             self.expr(e.left)
-            self.emit(f"{'cbz' if op == 'and' else 'cbnz'} x0, {end}")
+            if op == "and":
+                self.t.branch_if_zero(end)
+            else:
+                self.t.branch_if_nonzero(end)
             self.expr(e.right)
             self.label(end)
             return
@@ -870,87 +831,34 @@ class Gen:
         self.expr(e.left)
         self.push()
         self.expr(e.right)
-        self.emit("mov x1, x0")
-        self.pop("x0")
-        operand = e.left.ty
+        self.t.move_to_second()
+        self.pop("acc")
 
-        if op in EQ_COND or op in SIGNED_COND:
-            if op in EQ_COND:
-                cond = EQ_COND[op]
-            else:
-                cond = (SIGNED_COND if operand.signed else UNSIGNED_COND)[op]
-            self.emit("cmp x0, x1")
-            self.emit(f"cset x0, {cond}")
+        if op in CONDITIONS:
+            self.t.compare_set(CONDITIONS[op], is_int(e.left.ty) and e.left.ty.signed)
             return
 
         ty = e.ty
         if op == "+":
-            self.add_sub("adds" if ty.bits == 64 else "add", ty, e)
+            self.t.add_checked(ty, e.pos)
         elif op == "-":
-            if not ty.signed:
-                self.emit("subs x0, x0, x1")
-                self.panic_branch("b.lo", "overflow", e.pos)
-            else:
-                self.add_sub("subs" if ty.bits == 64 else "sub", ty, e)
+            self.t.sub_checked(ty, e.pos)
         elif op == "*":
-            if ty.bits == 64:
-                self.emit(f"{'smulh' if ty.signed else 'umulh'} x16, x0, x1")
-                self.emit("mul x0, x0, x1")
-                if ty.signed:
-                    self.emit("cmp x16, x0, asr #63")
-                    self.panic_branch("b.ne", "overflow", e.pos)
-                else:
-                    self.panic_branch("cbnz x16", "overflow", e.pos)
-            else:
-                self.emit("mul x0, x0, x1")     # exact: both fit in 32 bits
-                self.check_fits(ty, e.pos)
-        elif op in ("/", "%"):
-            self.panic_branch("cbz x1", "div0", e.pos)
-            div = "sdiv" if ty.signed else "udiv"
-            if op == "/":
-                if ty.signed and ty.bits == 64:
-                    # MIN / -1 overflows; the hardware wouldn't trap.
-                    ok = self.new_label("divok")
-                    self.emit("cmn x1, #1")
-                    self.emit(f"b.ne {ok}")
-                    self.emit("mov x16, #0x8000000000000000")
-                    self.emit("cmp x0, x16")
-                    self.panic_branch("b.eq", "overflow", e.pos)
-                    self.label(ok)
-                self.emit(f"{div} x0, x0, x1")
-                if ty.signed and ty.bits < 64:
-                    self.check_fits(ty, e.pos)
-            else:
-                self.emit(f"{div} x16, x0, x1")
-                self.emit("msub x0, x16, x1, x0")
-        elif op in ("and", "or", "xor"):
+            self.t.mul_checked(ty, e.pos)
+        elif op == "/":
+            self.t.div_checked(ty, e.pos)
+        elif op == "%":
+            self.t.rem_checked(ty, e.pos)
+        elif op == "and":
             # Bitwise on integers (and `xor` on bools): normal form is kept.
-            insn = {"and": "and", "or": "orr", "xor": "eor"}[op]
-            self.emit(f"{insn} x0, x0, x1")
-        elif op in ("shl", "shr"):
-            # Negative amounts are huge when compared unsigned, so this
-            # catches them too.
-            self.emit(f"cmp x1, #{ty.bits}")
-            self.panic_branch("b.hs", "shift", e.pos)
-            if op == "shl":
-                # Panic if set bits are lost: shifting back must give the
-                # original value (arithmetically, for signed types).
-                self.emit("mov x17, x0")
-                self.emit("lsl x0, x0, x1")
-                self.normalize(ty)
-                self.emit(f"{'asr' if ty.signed else 'lsr'} x16, x0, x1")
-                self.emit("cmp x16, x17")
-                self.panic_branch("b.ne", "shiftlost", e.pos)
-            else:
-                self.emit(f"{'asr' if ty.signed else 'lsr'} x0, x0, x1")
+            self.t.and_()
+        elif op == "or":
+            self.t.or_()
+        elif op == "xor":
+            self.t.xor()
+        elif op == "shl":
+            self.t.shl_checked(ty, e.pos)
+        elif op == "shr":
+            self.t.shr(ty, e.pos)
         else:
             raise AssertionError(f"unknown operator {op}")
-
-    def add_sub(self, insn, ty, e):
-        self.emit(f"{insn} x0, x0, x1")
-        if ty.bits == 64:
-            # adds: unsigned overflow sets carry; signed sets V.
-            self.panic_branch("b.vs" if ty.signed else "b.cs", "overflow", e.pos)
-        else:
-            self.check_fits(ty, e.pos)
-
