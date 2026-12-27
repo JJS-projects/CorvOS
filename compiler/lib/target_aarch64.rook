@@ -1,0 +1,439 @@
+// The AArch64 target of the self-hosted code generator (porting plan 4.3, docs/backend.md, decision 234): how the
+// operations are spelt in GNU AArch64 assembly. compiler/lib/codegen.rook says what to do; this file says how
+// AArch64 does it, as bootstrap/fledgling/target_aarch64.py does for Fledgling. The text written here must be
+// exactly what codegen.rook wrote before the operations existed: the hosted `asmdump` cases, selfhost/stage2 and
+// the byte-identical images prove it.
+//
+// Operands are implicit: the accumulator (x0) holds the value being computed and the second operand (x1) the
+// right-hand side of a binary operation. x16 and x17 are the scratch registers (AAPCS64's IP0 and IP1).
+//
+// The target also numbers the labels and keeps the panic stubs a function branches to, since an operation
+// decides for itself whether it needs one (the numbering, and so the text, is the same as before).
+//
+// Rook keeps `and`, `or`, `xor`, `not`, `shr` and `panic` for itself, so those operations are `bit_and`, `bit_or`,
+// `bit_xor`, `invert`, `shift_right` and `panic_to` here.
+//
+// Built so far (4.3, the first area): labels and panic stubs, moving an immediate, the second operand,
+// temporaries, arithmetic, comparisons, branches on the accumulator and normal form.
+
+import bytes: Bytes
+import pl011: Pl011
+import region: List, Region
+import text: Text
+
+pub GEN_OVERFLOW: u64 = 0              // the kinds of panic stub, in the order Fledgling lists their messages
+pub GEN_DIV0: u64 = 1
+pub GEN_SHIFT: u64 = 2
+pub GEN_SHIFTLOST: u64 = 3
+pub GEN_STACK: u64 = 4
+
+// Register roles (backend.md section 1). The accumulator is argument 0 and the second operand argument 1, as
+// AAPCS64 has it, but a role says why a value is where it is.
+pub TGT_ACC: u64 = 0
+pub TGT_SECOND: u64 = 1
+pub TGT_ARG0: u64 = 10                 // TGT_ARG0 + n: argument n (0 to 7)
+pub TGT_RESULT: u64 = 20               // a struct result's address
+
+// The conditions of compare_set (backend.md section 2), named by meaning.
+pub TGT_EQ: u64 = 0
+pub TGT_NE: u64 = 1
+pub TGT_BELOW: u64 = 2
+pub TGT_BELOW_EQ: u64 = 3
+pub TGT_ABOVE: u64 = 4
+pub TGT_ABOVE_EQ: u64 = 5
+
+pub struct Target {
+    region: Region
+    out: Pl011
+    labels: u64
+    pub panic_labels: List<Text>        // the panic stubs of the function being generated
+    pub panic_kinds: List<u64>
+    pub panic_lines: List<u64>
+
+    new(region: Region, out: Pl011) {
+        .region = copy(region)
+        .out = copy(out)
+        .labels = 0
+        .panic_labels = List(region: region)
+        .panic_kinds = List(region: region)
+        .panic_lines = List(region: region)
+    }
+
+    // ---- output ------------------------------------------------------------------------------------
+
+    fn ob(words: Bytes) {
+        .out.write(words)
+    }
+
+    fn num(n: u64) {
+        .out.write_dec(n)
+    }
+
+    fn ot(t: Text) {
+        printing: loop i: u64 in 0..t.len() {
+            .out.put(t.at(i))
+        }
+    }
+
+    fn nl() {
+        .out.put('\n')
+    }
+
+    /// `0x` and the hex digits of `n`, lowercase, no leading zeros.
+    fn oh(n: u64) {
+        .ob("0x")
+        mut started: bool = false
+        digits: loop k: u64 in 0..16 {
+            d: u8 = ((n shr (4 * (15 - k))) and 15) wrap u8
+            if d != 0 or started or k == 15 {
+                started = true
+                .out.put(if d < 10 { '0' + d } else { 'a' + (d - 10) })
+            }
+        }
+    }
+
+    fn o4() {
+        .ob("    ")
+    }
+
+    fn emit(words: Bytes) {
+        .o4()
+        .ob(words)
+        .nl()
+    }
+
+    /// The register of `role`.
+    fn reg(role: u64) {
+        .ob("x")
+        if role == TGT_RESULT {
+            .num(8)
+        } else if role >= TGT_ARG0 {
+            .num(role - TGT_ARG0)
+        } else {
+            .num(role)
+        }
+    }
+
+    // ---- labels and panic stubs --------------------------------------------------------------------
+
+    pub mut fn new_label(hint: Text) -> Text {
+        .labels += 1
+        mut name: Text = Text(region: .region)
+        name.append(".L")
+        name.append_text(hint)
+        name.push('_')
+        name.append_dec(.labels)
+        return name
+    }
+
+    /// Starts a function: it has no panic stubs yet.
+    pub mut fn clear_panics() {
+        .panic_labels = List(region: .region)
+        .panic_kinds = List(region: .region)
+        .panic_lines = List(region: .region)
+    }
+
+    pub fn kind_word(kind: u64) -> Bytes {
+        if kind == GEN_OVERFLOW {
+            return "overflow"
+        }
+        if kind == GEN_DIV0 {
+            return "div0"
+        }
+        if kind == GEN_SHIFT {
+            return "shift"
+        }
+        if kind == GEN_SHIFTLOST {
+            return "shiftlost"
+        }
+        return "stack"
+    }
+
+    /// A branch to a new panic stub of `kind`. `branch` is e.g. "b.cs" or "cbnz x16".
+    pub mut fn panic_to(branch: Bytes, kind: u64, line: u64) {
+        mut hint: Text = Text(region: .region)
+        hint.append("panic_")
+        hint.append(.kind_word(kind))
+        label: Text = .new_label(hint)
+        .panic_labels.push(copy(label))
+        .panic_kinds.push(kind)
+        .panic_lines.push(line)
+        .o4()
+        .ob(branch)
+        if branch.at(0) == 'c' {
+            .ob(", ")
+        } else {
+            .ob(" ")
+        }
+        .ot(label)
+        .nl()
+    }
+
+    // ---- moving values -----------------------------------------------------------------------------
+
+    /// `value` (its 64 bits) into `role`.
+    pub fn load_imm(value: u64, role: u64) {
+        .o4()
+        if value < 65536 {
+            .ob("mov ")
+            .reg(role)
+            .ob(", #")
+            .num(value)
+            .nl()
+        } else {
+            .ob("ldr ")
+            .reg(role)
+            .ob(", =")
+            .oh(value)
+            .nl()
+        }
+    }
+
+    /// The accumulator into the second operand.
+    pub fn move_to_second() {
+        .emit("mov x1, x0")
+    }
+
+    /// Pushes the accumulator as a temporary (16 bytes, keeping sp aligned).
+    pub fn push_temp() {
+        .emit("str x0, [sp, #-16]!")
+    }
+
+    /// Pops the last temporary into `role`.
+    pub fn pop_temp(role: u64) {
+        .o4()
+        .ob("ldr ")
+        .reg(role)
+        .ob(", [sp], #16\n")
+    }
+
+    // ---- branches ----------------------------------------------------------------------------------
+
+    pub fn branch_if_zero(label: Text) {
+        .o4()
+        .ob("cbz x0, ")
+        .ot(label)
+        .nl()
+    }
+
+    pub fn branch_if_nonzero(label: Text) {
+        .o4()
+        .ob("cbnz x0, ")
+        .ot(label)
+        .nl()
+    }
+
+    // ---- normal form -------------------------------------------------------------------------------
+
+    fn sign_extend(bits: u64) -> Bytes {
+        return if bits == 8 { "sxtb" } else if bits == 16 { "sxth" } else { "sxtw" }
+    }
+
+    /// Brings the accumulator into normal form (after casts and calls) for a type: a bool as 0 or 1, an integer
+    /// of `bits` zero- or sign-extended. Anything else (`bits` 64, or not a number) is already in it.
+    pub fn normalise(is_bool: bool, bits: u64, signed: bool) {
+        if is_bool {
+            .emit("tst w0, #0xff")
+            .emit("cset x0, ne")
+        } else if bits < 64 {
+            if signed {
+                .o4()
+                .ob(.sign_extend(bits))
+                .ob(" x0, w0\n")
+            } else if bits == 32 {
+                .emit("mov w0, w0")
+            } else {
+                .o4()
+                .ob("and x0, x0, #")
+                .oh((1 shl bits) - 1)
+                .nl()
+            }
+        }
+    }
+
+    /// The accumulator holds an exact result (no 64-bit overflow happened); panic if it doesn't fit in `bits`
+    /// (below 64).
+    pub mut fn check_fits(bits: u64, signed: bool, line: u64) {
+        if signed {
+            .o4()
+            .ob(.sign_extend(bits))
+            .ob(" x16, w0\n")
+            .emit("cmp x16, x0")
+            .panic_to("b.ne", GEN_OVERFLOW, line)
+        } else {
+            .o4()
+            .ob("lsr x16, x0, #")
+            .num(bits)
+            .nl()
+            .panic_to("cbnz x16", GEN_OVERFLOW, line)
+        }
+    }
+
+    // ---- comparisons -------------------------------------------------------------------------------
+
+    fn condition(cond: u64, signed: bool) -> Bytes {
+        if cond == TGT_EQ {
+            return "eq"
+        }
+        if cond == TGT_NE {
+            return "ne"
+        }
+        if cond == TGT_BELOW {
+            return if signed { "lt" } else { "lo" }
+        }
+        if cond == TGT_BELOW_EQ {
+            return if signed { "le" } else { "ls" }
+        }
+        if cond == TGT_ABOVE {
+            return if signed { "gt" } else { "hi" }
+        }
+        return if signed { "ge" } else { "hs" }
+    }
+
+    /// The accumulator becomes 1 if `accumulator cond second` holds, else 0.
+    pub fn compare_set(cond: u64, signed: bool) {
+        .emit("cmp x0, x1")
+        .o4()
+        .ob("cset x0, ")
+        .ob(.condition(cond, signed))
+        .nl()
+    }
+
+    // ---- checked arithmetic: accumulator = accumulator op second -------------------------------------
+
+    pub mut fn add_checked(bits: u64, signed: bool, line: u64) {
+        .add_sub(if bits == 64 { "adds" } else { "add" }, bits, signed, line)
+    }
+
+    pub mut fn sub_checked(bits: u64, signed: bool, line: u64) {
+        if not signed {
+            .emit("subs x0, x0, x1")
+            .panic_to("b.lo", GEN_OVERFLOW, line)
+        } else {
+            .add_sub(if bits == 64 { "subs" } else { "sub" }, bits, signed, line)
+        }
+    }
+
+    mut fn add_sub(insn: Bytes, bits: u64, signed: bool, line: u64) {
+        .o4()
+        .ob(insn)
+        .ob(" x0, x0, x1\n")
+        if bits == 64 {
+            // adds: unsigned overflow sets carry; signed sets V.
+            .panic_to(if signed { "b.vs" } else { "b.cs" }, GEN_OVERFLOW, line)
+        } else {
+            .check_fits(bits, signed, line)
+        }
+    }
+
+    pub mut fn mul_checked(bits: u64, signed: bool, line: u64) {
+        if bits == 64 {
+            .emit(if signed { "smulh x16, x0, x1" } else { "umulh x16, x0, x1" })
+            .emit("mul x0, x0, x1")
+            if signed {
+                .emit("cmp x16, x0, asr #63")
+                .panic_to("b.ne", GEN_OVERFLOW, line)
+            } else {
+                .panic_to("cbnz x16", GEN_OVERFLOW, line)
+            }
+        } else {
+            .emit("mul x0, x0, x1")     // exact: both fit in 32 bits
+            .check_fits(bits, signed, line)
+        }
+    }
+
+    pub mut fn div_checked(bits: u64, signed: bool, line: u64) {
+        .panic_to("cbz x1", GEN_DIV0, line)
+        if signed and bits == 64 {
+            // MIN / -1 overflows; the hardware wouldn't trap.
+            mut hint: Text = Text(region: .region)
+            hint.append("divok")
+            ok: Text = .new_label(hint)
+            .emit("cmn x1, #1")
+            .o4()
+            .ob("b.ne ")
+            .ot(ok)
+            .nl()
+            .emit("mov x16, #0x8000000000000000")
+            .emit("cmp x0, x16")
+            .panic_to("b.eq", GEN_OVERFLOW, line)
+            .ot(ok)
+            .ob(":\n")
+        }
+        .o4()
+        .ob(if signed { "sdiv" } else { "udiv" })
+        .ob(" x0, x0, x1\n")
+        if signed and bits < 64 {
+            .check_fits(bits, signed, line)
+        }
+    }
+
+    pub mut fn rem_checked(signed: bool, line: u64) {
+        .panic_to("cbz x1", GEN_DIV0, line)
+        .o4()
+        .ob(if signed { "sdiv" } else { "udiv" })
+        .ob(" x16, x0, x1\n")
+        .emit("msub x0, x16, x1, x0")
+    }
+
+    /// Negative amounts are huge when compared unsigned, so this catches them too.
+    mut fn shift_amount(bits: u64, line: u64) {
+        .o4()
+        .ob("cmp x1, #")
+        .num(bits)
+        .nl()
+        .panic_to("b.hs", GEN_SHIFT, line)
+    }
+
+    /// Panics if set bits are lost: shifting back must give the original value (arithmetically, if signed).
+    pub mut fn shl_checked(bits: u64, signed: bool, line: u64) {
+        .shift_amount(bits, line)
+        .emit("mov x17, x0")
+        .emit("lsl x0, x0, x1")
+        .normalise(false, bits, signed)
+        .emit(if signed { "asr x16, x0, x1" } else { "lsr x16, x0, x1" })
+        .emit("cmp x16, x17")
+        .panic_to("b.ne", GEN_SHIFTLOST, line)
+    }
+
+    /// Checked only for the amount: a shift right loses bits by design.
+    pub mut fn shift_right(bits: u64, signed: bool, line: u64) {
+        .shift_amount(bits, line)
+        .emit(if signed { "asr x0, x0, x1" } else { "lsr x0, x0, x1" })
+    }
+
+    /// accumulator = -accumulator.
+    pub mut fn neg_checked(bits: u64, signed: bool, line: u64) {
+        if bits == 64 {
+            .emit("negs x0, x0")
+            .panic_to("b.vs", GEN_OVERFLOW, line)
+        } else {
+            .emit("neg x0, x0")
+            .check_fits(bits, signed, line)
+        }
+    }
+
+    // ---- unchecked: bitwise (normal form is kept) ------------------------------------------------------
+
+    pub fn bit_and() {
+        .emit("and x0, x0, x1")
+    }
+
+    pub fn bit_or() {
+        .emit("orr x0, x0, x1")
+    }
+
+    pub fn bit_xor() {
+        .emit("eor x0, x0, x1")
+    }
+
+    /// accumulator = not accumulator: a bool's opposite, or an integer's bits flipped.
+    pub fn invert(is_bool: bool, bits: u64, signed: bool) {
+        if is_bool {
+            .emit("eor x0, x0, #1")
+        } else {
+            .emit("mvn x0, x0")
+            .normalise(false, bits, signed)
+        }
+    }
+}

@@ -1712,11 +1712,19 @@ ROOK_OPERATOR_WORDS = {"and", "or", "xor", "not", "shl", "shr"}
 # 4.2 was finished (decision 237). Kept, empty, so the self-check can show that a function left in it is noticed.
 CODEGEN_PY_NOT_YET = set()
 
+# The functions of compiler/lib/codegen.rook still writing AArch64 text themselves (porting plan 4.3): the set
+# shrinks as each area moves to compiler/lib/target_aarch64.rook, and is empty when 4.3 is finished.
+CODEGEN_ROOK_NOT_YET = {"addr", "call_panic", "call_symbol", "copy_words", "dispatcher", "expr", "expr_call",
+                        "expr_name", "function", "gen_match", "gen_spawn", "handler_table", "leave_to",
+                        "load_message_words", "load_slot", "load_slot_reg", "program", "region_addr", "region_x0",
+                        "send", "slot_insn", "start_stub", "stmt", "store_slot", "string", "struct_lit",
+                        "variant_value"}
+
 
 def target_text_in(source, cls="Gen"):
     """{function name: [AArch64 text found in its strings]} for each function of class `cls` in `source` (Python),
     docstrings left out. A string is AArch64 text if it names a register, is a directive, or starts with an
-    instruction mnemonic (a mnemonic alone counts, unless it is also a Rook operator word)."""
+    instruction mnemonic (is_target_text)."""
     import ast
     found = {}
     tree = ast.parse(source)
@@ -1731,28 +1739,76 @@ def target_text_in(source, cls="Gen"):
             for sub in ast.walk(fn):
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value != docstring:
                     texts.append(sub.value)
-            hits = []
-            for text in texts:
-                words = text.strip().split()
-                first = words[0] if words else ""
-                if (AARCH64_REGISTER.search(text)
-                        or (first.startswith(".") and first[1:] in AARCH64_DIRECTIVES)
-                        or (first.split(".")[0] in AARCH64_MNEMONICS
-                            and (len(words) > 1 or text != text.strip() or first not in ROOK_OPERATOR_WORDS))):
-                    hits.append(text)
-            found[fn.name] = hits
+            found[fn.name] = [text for text in texts if is_target_text(text)]
     return found
 
 
-def codegen_text_problems(source, not_yet):
-    """What is wrong with `source` (codegen.py's text): a function outside `not_yet` that writes AArch64 text, or one
-    in `not_yet` that no longer does (the set must shrink as functions move to the target) or no longer exists."""
-    found = target_text_in(source)
-    problems = [f"codegen.py's {name} writes AArch64 text ({hits[0]!r}); call an operation of the target"
+def rook_strings(line):
+    """The text of the string literals on one line of Rook, a comment after them left out."""
+    found, i, n = [], 0, len(line)
+    while i < n:
+        ch = line[i]
+        if line.startswith("//", i):
+            break
+        if ch == "'":                               # a byte literal: '\n', 'a'
+            j = line.find("'", i + 2 if line[i + 1:i + 2] == "\\" else i + 1)
+            i = (j if j >= 0 else n) + 1
+            continue
+        if ch == '"':
+            j, out = i + 1, []
+            while j < n and line[j] != '"':
+                if line[j] == "\\" and j + 1 < n:
+                    out.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\"}.get(line[j + 1], line[j + 1]))
+                    j += 2
+                else:
+                    out.append(line[j])
+                    j += 1
+            found.append("".join(out))
+            i = j + 1
+            continue
+        i += 1
+    return found
+
+
+def rook_target_text_in(source):
+    """{method name: [AArch64 text found in its strings]} for each method of the struct in `source` (Rook): a
+    method starts at a line `    fn name(` or `    mut fn name(` (pub or not) and runs to the next."""
+    found, current = {}, None
+    for line in source.splitlines():
+        m = re.match(r"^    (?:pub )?(?:mut )?fn (\w+)\(", line)
+        if m:
+            current = m.group(1)
+            found[current] = []
+        if current is None:
+            continue
+        for text in rook_strings(line):
+            if is_target_text(text):
+                found[current].append(text)
+    return found
+
+
+def is_target_text(text):
+    """A string is AArch64 text if it names a register, is a directive, or starts with an instruction mnemonic (a
+    mnemonic alone counts, unless it is also a Rook operator word)."""
+    words = text.strip().split()
+    first = words[0] if words else ""
+    return bool(AARCH64_REGISTER.search(text)
+                or (first.startswith(".") and first[1:] in AARCH64_DIRECTIVES)
+                or (first.split(".")[0] in AARCH64_MNEMONICS
+                    and (len(words) > 1 or text != text.strip() or first not in ROOK_OPERATOR_WORDS)))
+
+
+def codegen_text_problems(source, not_yet, rook=False):
+    """What is wrong with `source` (codegen.py's text, or codegen.rook's if `rook`): a function outside `not_yet`
+    that writes AArch64 text, or one in `not_yet` that no longer does (the set must shrink as functions move to the
+    target) or no longer exists."""
+    found = rook_target_text_in(source) if rook else target_text_in(source)
+    file, names = ("codegen.rook", "CODEGEN_ROOK_NOT_YET") if rook else ("codegen.py", "CODEGEN_PY_NOT_YET")
+    problems = [f"{file}'s {name} writes AArch64 text ({hits[0]!r}); call an operation of the target"
                 for name, hits in sorted(found.items()) if hits and name not in not_yet]
-    problems += [f"codegen.py's {name} writes no AArch64 text any more; take it out of CODEGEN_PY_NOT_YET"
+    problems += [f"{file}'s {name} writes no AArch64 text any more; take it out of {names}"
                  for name in sorted(not_yet) if name in found and not found[name]]
-    problems += [f"CODEGEN_PY_NOT_YET names {name}, which codegen.py does not have"
+    problems += [f"{names} names {name}, which {file} does not have"
                  for name in sorted(not_yet) if name not in found]
     return problems
 
@@ -1778,6 +1834,29 @@ def check_codegen_operations():
     if not any("unary writes no AArch64 text" in p
                for p in codegen_text_problems(source, CODEGEN_PY_NOT_YET | {"unary"})):
         return "a converted function left in CODEGEN_PY_NOT_YET was not noticed"
+    return None
+
+
+def check_codegen_rook_operations():
+    """The self-hosted code generator says what to do and its target how AArch64 spells it (porting plan 4.3): no
+    method of compiler/lib/codegen.rook outside CODEGEN_ROOK_NOT_YET has an instruction, directive or register name
+    in its strings. Checked on codegen.rook, and on copies with an instruction put back into `unary`, a register
+    into `binary`, and a converted method put in the set."""
+    source = open(os.path.join(ROOT, "compiler", "lib", "codegen.rook")).read()
+    problems = codegen_text_problems(source, CODEGEN_ROOK_NOT_YET, rook=True)
+    if problems:
+        return "; ".join(problems)
+    for old, new, want in [
+            (".t.neg_checked(.bits(ty), .signed(ty), line)", '.emit("negs x0, x0")', "unary writes AArch64 text"),
+            (".t.move_to_second()", '.emit("mov x1, x0")', "binary writes AArch64 text")]:
+        if source.count(old) != 1:
+            return f"the self-check's text {old!r} is not in codegen.rook once; update the check"
+        found = codegen_text_problems(source.replace(old, new), CODEGEN_ROOK_NOT_YET, rook=True)
+        if not any(want in p for p in found):
+            return f"an instruction or register put back ({new!r}) was not noticed"
+    if not any("unary writes no AArch64 text" in p
+               for p in codegen_text_problems(source, CODEGEN_ROOK_NOT_YET | {"unary"}, rook=True)):
+        return "a converted method left in CODEGEN_ROOK_NOT_YET was not noticed"
     return None
 
 def arch_mk_lists(text):
@@ -2445,6 +2524,8 @@ HARNESS_TESTS = [
                 "line; the test's own file keeps its exact line", check_panic_wildcard),
     HarnessTest("harness/codegen_operations", "Fledgling's code generator calls the target's operations and writes "
                 "no AArch64 text outside the functions not yet converted", check_codegen_operations),
+    HarnessTest("harness/codegen_rook_operations", "The self-hosted code generator calls the target's operations "
+                "and writes no AArch64 text outside the methods not yet converted", check_codegen_rook_operations),
     HarnessTest("harness/decisions_index", "The decision index matches decisions.md",
                 check_decisions_index),
     HarnessTest("harness/quiet_output", "A run shows failures in full and a summary; -v lists "

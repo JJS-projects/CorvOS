@@ -6,8 +6,10 @@ in `bootstrap/fledgling/target_aarch64.py`: the first area (decision 235: moving
 immediates, temporaries, arithmetic, comparisons, normal form, branches on the
 accumulator), the second (decision 236: control flow, calls, loads and stores, the
 panic call) and the third (decision 237: frames, slots and data). `codegen.py` writes no
-AArch64 text, and `harness/codegen_operations` keeps it that way. The self-hosted
-compiler (4.3) is next.
+AArch64 text, and `harness/codegen_operations` keeps it that way. In the self-hosted
+compiler, `compiler/lib/target_aarch64.rook` has the first area (4.3, decision 238);
+`harness/codegen_rook_operations` checks `codegen.rook`'s methods outside
+`CODEGEN_ROOK_NOT_YET`.
 
 The code generators (Fledgling's `bootstrap/fledgling/codegen.py`, the self-hosted
 `compiler/lib/codegen.rook`) keep their design: an accumulator, stack slots and pushed
@@ -75,7 +77,6 @@ for a `u64` in a pair. Inside one operation, each target writes its own sequence
 | `load_tag`, `branch_if_tag(tag, label)` | a `match` on an enum loads the tag once and compares it with each arm's variant | 236 |
 | `store_at_second` | stores a word where the second operand points; `store(width)` (a builtin) has the value in the second operand and the address in the accumulator | 236 |
 | `element_address(size, index, base, into)` | `load_element` and `store_element`: base plus index times size | 236 |
-
 | `move(into, source)` | a parameter from its argument register into the accumulator; a dispatcher keeping its payload's address (the plan's `move`, kept beside `move_to_second`) | 237 |
 | `offset_address(into, base, offset)` | a dispatcher or start stub passing a struct argument as the address of its words in the payload | 237 |
 | `branch_unless(role, value, label)` | a dispatcher choosing the handler by its number | 237 |
@@ -91,6 +92,25 @@ entry (`words`). `load` takes an offset, a role and a base (`load(bits, offset, 
 base)`); a load narrower than 64
 bits zero-extends, so it needs no `signed`. The panic stub's call is `call_panic(file,
 length, line)`.
+
+### The self-hosted compiler's spelling (4.3)
+
+`compiler/lib/target_aarch64.rook` has the same operations, with these differences in
+spelling only (decision 238):
+
+- Rook keeps `and`, `or`, `xor`, `not`, `shr` and `panic` as its own words. So these
+  operations are `bit_and`, `bit_or`, `bit_xor`, `invert`, `shift_right` and `panic_to`.
+- An operation takes a type's facts rather than the type, as `(bits, signed)` or `(is_bool,
+  bits, signed)`, because the target has no checker to ask. Each call site in
+  `codegen.rook` reads them with `.bits(ty)` and `.signed(ty)`.
+- Roles are numbers: `TGT_ACC`, `TGT_SECOND`, `TGT_ARG0 + n` and `TGT_RESULT`. A
+  condition is one of `TGT_EQ`, `TGT_NE`, `TGT_BELOW`, `TGT_BELOW_EQ`, `TGT_ABOVE` and
+  `TGT_ABOVE_EQ`; whether it is signed is a separate argument.
+- The target numbers the labels (`new_label`) and keeps the function's panic stubs
+  (`clear_panics`, `panic_labels`), since an operation decides for itself whether it needs
+  one. Fledgling's target asks its code generator for both instead. A Rook struct cannot
+  hold the code generator that holds it, so here the target owns them, and `codegen.rook`
+  asks the target.
 
 ## 3. Before and after
 
