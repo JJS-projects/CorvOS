@@ -13,8 +13,9 @@
 // Rook keeps `and`, `or`, `xor`, `not`, `shr` and `panic` for itself, so those operations are `bit_and`, `bit_or`,
 // `bit_xor`, `invert`, `shift_right` and `panic_to` here.
 //
-// Built so far (4.3, the first area): labels and panic stubs, moving an immediate, the second operand,
-// temporaries, arithmetic, comparisons, branches on the accumulator and normal form.
+// Built so far (4.3, the first two areas): labels and panic stubs, moving values, temporaries, arithmetic,
+// comparisons, normal form, branches, calls, loads and stores, slots and comments. A symbol or label is a `Text`
+// (Rook has no formatting, so the code generator builds it), and a `bits`, `offset` or `role` is a number.
 
 import bytes: Bytes
 import pl011: Pl011
@@ -194,6 +195,135 @@ pub struct Target {
         .emit("mov x1, x0")
     }
 
+    /// The address of `symbol` into `role`: near (within a megabyte, in the same section) or `far` (anywhere in
+    /// the image).
+    pub fn address_of(symbol: Text, role: u64, far: bool) {
+        .o4()
+        if far {
+            .ob("adrp ")
+            .reg(role)
+            .ob(", ")
+            .ot(symbol)
+            .nl()
+            .o4()
+            .ob("add ")
+            .reg(role)
+            .ob(", ")
+            .reg(role)
+            .ob(", :lo12:")
+            .ot(symbol)
+            .nl()
+        } else {
+            .ob("adr ")
+            .reg(role)
+            .ob(", ")
+            .ot(symbol)
+            .nl()
+        }
+    }
+
+    /// role += value, unchecked: an offset into a value, or a counter that cannot overflow.
+    pub fn add_imm(value: u64, role: u64) {
+        .o4()
+        .ob("add ")
+        .reg(role)
+        .ob(", ")
+        .reg(role)
+        .ob(", #")
+        .num(value)
+        .nl()
+    }
+
+    /// The `bits`-wide value at `base`'s address plus `offset` into `role`, zero-extended, in exactly one
+    /// access. Below 64 bits only the accumulator, from its own address, is ever loaded.
+    pub fn load(bits: u64, offset: u64, role: u64, base: u64) {
+        .o4()
+        if bits < 64 {
+            .ob(if bits == 8 { "ldrb" } else if bits == 16 { "ldrh" } else { "ldr" })
+            .ob(" w0, [x0]\n")
+        } else if offset != 0 or base != TGT_ACC {
+            // From another base the offset is written even when it is 0, as Fledgling writes it.
+            .ob("ldr ")
+            .reg(role)
+            .ob(", [")
+            .reg(base)
+            .ob(", #")
+            .num(offset)
+            .ob("]\n")
+        } else {
+            .ob("ldr ")
+            .reg(role)
+            .ob(", [")
+            .reg(base)
+            .ob("]\n")
+        }
+    }
+
+    /// The second operand's low `bits` to the accumulator's address, in exactly one access.
+    pub fn store(bits: u64) {
+        .o4()
+        .ob(if bits == 8 { "strb w1" } else if bits == 16 { "strh w1" } else if bits == 32 { "str w1" } else { "str x1" })
+        .ob(", [x0]\n")
+    }
+
+    /// The accumulator (a word) to the second operand's address.
+    pub fn store_at_second() {
+        .emit("str x0, [x1]")
+    }
+
+    /// An enum value's tag into its first word, at the second operand's address.
+    pub fn store_tag(tag: u64) {
+        .o4()
+        .ob("mov x16, #")
+        .num(tag)
+        .nl()
+        .emit("str x16, [x1]")
+    }
+
+    /// Zeroes the word at the second operand's address plus `offset`.
+    pub fn clear_word(offset: u64) {
+        .o4()
+        .ob("str xzr, [x1, #")
+        .num(offset)
+        .ob("]\n")
+    }
+
+    /// Copies `n` words from the accumulator's address to the second operand's.
+    pub fn copy_words(n: u64) {
+        copying: loop i: u64 in 0..n {
+            .o4()
+            .ob("ldr x16, [x0, #")
+            .num(8 * i)
+            .ob("]\n")
+            .o4()
+            .ob("str x16, [x1, #")
+            .num(8 * i)
+            .ob("]\n")
+        }
+    }
+
+    /// into = base + index * size (roles; `index` is overwritten).
+    pub fn element_address(size: u64, index: u64, base: u64, into: u64) {
+        .o4()
+        .ob("mov x16, #")
+        .num(size)
+        .nl()
+        .o4()
+        .ob("mul ")
+        .reg(index)
+        .ob(", ")
+        .reg(index)
+        .ob(", x16\n")
+        .o4()
+        .ob("add ")
+        .reg(into)
+        .ob(", ")
+        .reg(base)
+        .ob(", ")
+        .reg(index)
+        .nl()
+    }
+
     /// Pushes the accumulator as a temporary (16 bytes, keeping sp aligned).
     pub fn push_temp() {
         .emit("str x0, [sp, #-16]!")
@@ -207,7 +337,108 @@ pub struct Target {
         .ob(", [sp], #16\n")
     }
 
+    /// Drops the last `count` temporaries (a `break` or `continue` leaving a value half made).
+    pub fn drop_temps(count: u64) {
+        .o4()
+        .ob("add sp, sp, #")
+        .num(16 * count)
+        .nl()
+    }
+
+    // ---- slots -------------------------------------------------------------------------------------
+    //
+    // A function's frame: x29 points at the saved x29 and x30, and slot n (8 bytes) lies at x29 - 8 * (n + 1).
+    // Temporaries are pushed below the slots.
+
+    /// `insn role, [slot]`: within reach of an offset from x29, or through x17.
+    fn slot_access(insn: Bytes, slot: u64, role: u64) {
+        offset: u64 = 8 * (slot + 1)
+        if offset > 256 {
+            .o4()
+            .ob("ldr x17, =")
+            .num(offset)
+            .nl()
+            .emit("sub x17, x29, x17")
+            .o4()
+            .ob(insn)
+            .reg(role)
+            .ob(", [x17]\n")
+        } else {
+            .o4()
+            .ob(insn)
+            .reg(role)
+            .ob(", [x29, #-")
+            .num(offset)
+            .ob("]\n")
+        }
+    }
+
+    pub fn load_slot(slot: u64, role: u64) {
+        .slot_access("ldr ", slot, role)
+    }
+
+    pub fn store_slot(slot: u64, role: u64) {
+        .slot_access("str ", slot, role)
+    }
+
+    /// The address of the `nwords` slots starting at `slot` (the lowest address) into `role`.
+    pub fn slot_address(slot: u64, nwords: u64, role: u64) {
+        offset: u64 = 8 * (slot + nwords)
+        .o4()
+        if offset <= 4095 {
+            .ob("sub ")
+            .reg(role)
+            .ob(", x29, #")
+            .num(offset)
+            .nl()
+        } else {
+            .ob("ldr x17, =")
+            .num(offset)
+            .nl()
+            .o4()
+            .ob("sub ")
+            .reg(role)
+            .ob(", x29, x17\n")
+        }
+    }
+
     // ---- branches ----------------------------------------------------------------------------------
+
+    pub fn branch(label: Text) {
+        .o4()
+        .ob("b ")
+        .ot(label)
+        .nl()
+    }
+
+    /// Branches to `label` if `accumulator cond second` holds.
+    pub fn branch_if(cond: u64, signed: bool, label: Text) {
+        .emit("cmp x0, x1")
+        .o4()
+        .ob("b.")
+        .ob(.condition(cond, signed))
+        .ob(" ")
+        .ot(label)
+        .nl()
+    }
+
+    /// An enum value's tag (its first word, at the accumulator's address) into a scratch register, for
+    /// branch_if_tag.
+    pub fn load_tag() {
+        .emit("ldr x16, [x0]")
+    }
+
+    /// Branches to `label` if the tag load_tag loaded is `tag`.
+    pub fn branch_if_tag(tag: u64, label: Text) {
+        .o4()
+        .ob("cmp x16, #")
+        .num(tag)
+        .nl()
+        .o4()
+        .ob("b.eq ")
+        .ot(label)
+        .nl()
+    }
 
     pub fn branch_if_zero(label: Text) {
         .o4()
@@ -220,6 +451,54 @@ pub struct Target {
         .o4()
         .ob("cbnz x0, ")
         .ot(label)
+        .nl()
+    }
+
+    // ---- calls -------------------------------------------------------------------------------------
+
+    /// Calls `symbol`: arguments in arg0 ... arg7, a struct result's address in `result`; the accumulator holds a
+    /// number's result after.
+    pub fn call(symbol: Text) {
+        .o4()
+        .ob("bl ")
+        .ot(symbol)
+        .nl()
+    }
+
+    /// Calls `rook_panic`: the message's address and length are in arg0 and arg1; never returns.
+    pub fn call_panic(file_label: Text, file_length: u64, line: u64) {
+        .o4()
+        .ob("adr x2, ")
+        .ot(file_label)
+        .nl()
+        .o4()
+        .ob("mov x3, #")
+        .num(file_length)
+        .nl()
+        .o4()
+        .ob("ldr x4, =")
+        .num(line)
+        .nl()
+        .emit("bl rook_panic")
+    }
+
+    /// Stops here: code that the checker proved is never reached (`code` tells which).
+    pub fn trap(code: u64) {
+        .o4()
+        .ob("brk #")
+        .oh(code)
+        .nl()
+    }
+
+    // ---- comments ----------------------------------------------------------------------------------
+
+    /// A comment line, indented like an instruction or not.
+    pub fn comment(text: Text, indented: bool) {
+        if indented {
+            .o4()
+        }
+        .ob("// ")
+        .ot(text)
         .nl()
     }
 
