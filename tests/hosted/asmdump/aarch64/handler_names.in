@@ -1,0 +1,17 @@
+@@@ a.rook
+// Each handler's name in the handler table is its own text. The self-hosted compiler once built them as copies of
+// the actor's name, which share its spare room (a List's copy is shallow), so "Probe.me" came out as "Probe.po".
+actor Probe {
+    new() {
+    }
+
+    pub lossy on me() {
+    }
+
+    pub lossy on poke() {
+    }
+}
+fn test_main() {
+    p: Probe = spawn Probe()
+    p.me()
+}

@@ -507,7 +507,10 @@ pub struct Codegen {
             handler: u64 = handlers.get(k)
             sig: u64 = .decl_sig.get(handler)
             number: u64 = .c.sigs.get(sig).number
-            mut full: Text = copy(name)
+            // Built in its own storage: a copy of `name` would share name's spare room (a List's copy is
+            // shallow), and the next handler's name would be written over this one.
+            mut full: Text = .c.empty()
+            full.append_text(name)
             full.push('.')
             full.append_text(.c.name_of(handler))
             .h_symbol.push(copy(symbol))
