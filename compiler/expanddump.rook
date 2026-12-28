@@ -108,12 +108,12 @@ fn test_main(peripherals: Mmio) {
             stream.push(b)
         }
     }
-    mut program: Program = Program(region: region, stream: stream)
+    mut program: Program = Program(region: region, stream: consume(stream))
     program.load()
     if program.failed {
         put_error(console, program.files, program.error_file, program.error_line, program.error_col, program.error)
     } else {
-        mut generics: Generics = Generics(region: region, nodes: program.parser.nodes, root: program.root)
+        mut generics: Generics = Generics(region: region, nodes: program.parser.nodes.take(), root: program.root)
         generics.run()
         if generics.failed {
             put_error(console, program.files, generics.error_file, generics.error_line, generics.error_col,

@@ -39,9 +39,9 @@ pub struct Codegen {
     result_slot: u64
     c: Checker                          // last: its fields are far from the start, and an offset has to fit an `add`
 
-    new(region: Region, checker: Checker, out: Pl011) {
+    new(region: Region, checker: iso Checker, out: Pl011) {
         .region = copy(region)
-        .c = copy(checker)
+        .c = consume(checker)
         .out = copy(out)
         .t = Target(region: region, out: out)
         .file_keys = TextMap(region: region)
@@ -892,6 +892,13 @@ pub struct Codegen {
                 .addr(.kid(e, 0))
                 .region_addr(.note(e, CHK_NOTE_TEMP), n, TGT_SECOND)
                 .copy_words(n)
+                if .c.needs_copy(.ty_of(e)) {
+                    // Its own storage: the type's `copy` method runs on the new value (decision 240).
+                    .region_addr(.note(e, CHK_NOTE_TEMP), n, TGT_ARG0)
+                    mut copier: Text = .asm_name(copy(.c.types.get(.ty_of(e)).name))
+                    copier.append("__copy")
+                    .t.call(copier)
+                }
                 .region_x0(.note(e, CHK_NOTE_TEMP), n)
             }
         } else if kind.same_as("Unary") {

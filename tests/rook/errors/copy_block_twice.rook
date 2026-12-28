@@ -1,0 +1,18 @@
+// A struct has at most one `copy` block.
+// error: 15:5: `Tally` already has a `copy`
+
+struct Tally {
+    n: u64
+
+    new(n: u64) {
+        .n = n
+    }
+
+    copy {
+        .n = 0
+    }
+
+    copy {
+        .n = 1
+    }
+}

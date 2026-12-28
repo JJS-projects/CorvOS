@@ -171,6 +171,12 @@ expands the generics, checks the declarations and prints what the checker knows.
 the same files with `python3 -m fledgling FILE... [--trusted DIR] --dump-declarations` (it runs its checker
 with `stop="declarations"`).
 
+**`copy` methods (decision 240).** Once the types are sized, both checkers write a `copy` method, as nodes of
+the tree, for each struct or enum whose words are not enough for a copy (rook.md 11.24): `.f = copy(.f)` for a
+struct's fields that need it, put before its own `copy` block, or `. = match . { ... }` for an enum, at the
+type's own position. It is then an ordinary method: in the declarations dump, checked with the bodies, and
+called by a `copy(...)` of the type (`Type__copy`).
+
 **The tables.** Types, fields, variants, signatures and parameters are rows of lists that refer to each other by
 number (row 0 of each means none); a type is found by its name (`type_names`). A struct's, actor's or variant's
 fields point to their owner; a signature has a role (function, method, `new`, handler). Nothing in them points

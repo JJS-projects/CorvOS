@@ -63,7 +63,7 @@ fn test_main(peripherals: Mmio) {
             source.push(b)
         }
     }
-    mut lexer: Lexer = Lexer(region: region, source: source)
+    mut lexer: Lexer = Lexer(region: region, source: consume(source))
     lexer.run()
     if lexer.failed {
         console.write("error ")

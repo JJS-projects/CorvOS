@@ -262,6 +262,8 @@ class Checker:
                 en.variants[vd.name].fields = self.field_list(vd.fields or [], f"`{vd.name}`")
         for ty in self.aggregates():
             self.size(ty, [])
+        for ty in self.aggregates():
+            self.copy_method(ty)
         for actor in self.actors.values():
             self.enter_file(actor.decl)
             self.actor_fields(actor)
@@ -570,6 +572,49 @@ class Checker:
                             for v in ty.variants.values())
         ty._words = total
         return total
+
+    def needs_copy(self, ty):
+        """Does `copy(...)` of `ty` do more than copy its words? It does for a struct with a
+        `copy` block, and for a struct or enum holding such a value (decision 240)."""
+        if not is_aggregate(ty):
+            return False
+        if is_struct(ty):
+            return (any(m.name == "copy" for m in ty.decl.methods)
+                    or any(self.needs_copy(fty) for _, fty in ty.fields))
+        return any(self.needs_copy(fty) for v in ty.variants.values() for _, fty in v.fields)
+
+    def copy_method(self, ty):
+        """Writes the `copy` method that `copy(...)` runs on the new value, in Rook, when its
+        words are not enough (decision 240). A struct copies each field that needs it, then
+        runs its own `copy` block: `.f = copy(.f)`. An enum rebuilds its value from copies of
+        its fields: `. = match . { V(f: f) => V(f: copy(f)) ... }`."""
+        if not self.needs_copy(ty):
+            return
+        decl, pos = ty.decl, ty.decl.pos
+        if is_struct(ty):
+            stmts = [S.Assign(pos, S.FieldAccess(pos, None, name), "=",
+                              S.Copy(pos, S.FieldAccess(pos, None, name)))
+                     for name, fty in ty.fields if self.needs_copy(fty)]
+            for m in decl.methods:
+                if m.name == "copy":
+                    m.body.stmts = stmts + m.body.stmts
+                    return
+        else:
+            arms = []
+            for v in ty.variants.values():
+                if not v.fields:
+                    arms.append(S.Arm(pos, [S.Pattern(pos, value=S.Name(pos, v.name))],
+                                      S.Name(pos, v.name)))
+                    continue
+                bindings = [(name, name, pos) for name, _ in v.fields]
+                values = [(name, S.Copy(pos, S.Name(pos, name)) if is_aggregate(fty)
+                           else S.Name(pos, name), pos) for name, fty in v.fields]
+                arms.append(S.Arm(pos, [S.Pattern(pos, v.name, bindings)],
+                                  S.StructLit(pos, v.name, values)))
+            stmts = [S.Assign(pos, S.SelfValue(pos), "=",
+                              S.MatchExpr(pos, S.SelfValue(pos), arms))]
+        decl.methods.append(S.FnDecl("copy", [], None, S.Block(stmts, pos), pos, False, True,
+                                     decl.name, None))
 
     def signature(self, decl, owner):
         params = []
@@ -1066,6 +1111,8 @@ class Checker:
                     f"{ty} values are always copied; `copy(...)` is for structs and enums",
                     e.value.pos)
             e.temp = self.alloc(ty.words)
+            if self.needs_copy(ty):
+                e.copier = ty.methods["copy"].decl
             return ty
 
         if isinstance(e, S.SelfValue):
@@ -1808,7 +1855,9 @@ class Checker:
         if self.fn is None:
             raise CompileError("constants can't consume", e.pos)
         place = e.value
-        if self.in_new:
+        if self.in_new and isinstance(place, S.FieldAccess):
+            # A field has no value yet in `new`; an `iso` parameter can be given to a field
+            # (decision 240).
             raise CompileError("`new` gives every field its first value; there is nothing "
                                "to consume yet", e.pos)
         if isinstance(place, S.Name) and self.scopes and self.lookup(place.ident) is not None:

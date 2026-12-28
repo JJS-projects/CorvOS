@@ -417,6 +417,10 @@ class Gen:
             self.addr(e.value)
             self.region_addr(e.temp, e.ty.words, "second")
             self.copy_words(e.ty.words)
+            if e.copier is not None:
+                # Its own storage: the type's `copy` method runs on the new value (decision 240).
+                self.region_addr(e.temp, e.ty.words, "arg0")
+                self.t.call(e.copier.symbol)
             self.region_addr(e.temp, e.ty.words)
         elif isinstance(e, S.Unary):
             self.unary(e)

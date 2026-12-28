@@ -6,3 +6,6 @@ tests/rook/supervisor_demo.rook
 tests/rook/text_literals.rook
 tests/rook/generic_actors.rook
 tests/rook/domain_share.rook
+tests/rook/copy_storage.rook
+tests/rook/errors/copy_block_pub.rook
+tests/rook/errors/copy_block_twice.rook

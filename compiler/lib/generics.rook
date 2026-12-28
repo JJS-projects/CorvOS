@@ -29,9 +29,9 @@ pub struct Generics {
     pub error_col: u64
     pub error_file: u64
 
-    new(region: Region, nodes: List<Node>, root: u64) {
+    new(region: Region, nodes: iso List<Node>, root: u64) {
         .region = copy(region)
-        .nodes = copy(nodes)
+        .nodes = consume(nodes)
         .root = root
         .templates = TextMap(region: region)
         .instances = TextMap(region: region)

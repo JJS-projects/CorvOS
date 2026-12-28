@@ -67,12 +67,12 @@ fn test_main(peripherals: Mmio) {
             source.push(b)
         }
     }
-    mut lexer: Lexer = Lexer(region: region, source: source)
+    mut lexer: Lexer = Lexer(region: region, source: consume(source))
     lexer.run()
     if lexer.failed {
         put_error(console, lexer.error_line, lexer.error_col, lexer.error)
     } else {
-        mut parser: Parser = Parser(region: region, tokens: lexer.tokens)
+        mut parser: Parser = Parser(region: region, tokens: lexer.tokens.take())
         parser.run()
         if parser.failed {
             put_error(console, parser.error_line, parser.error_col, parser.error)

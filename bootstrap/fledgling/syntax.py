@@ -141,6 +141,7 @@ class Copy(Expr):
         super().__post_init__()
         self.temp = None        # set by checker: frame slot for the copy
         self.scalar = False     # set by checker: a number copied inside a generic type: nothing to do
+        self.copier = None      # set by checker: the type's `copy` method, run on the new value (decision 240)
 
 
 @dataclass
