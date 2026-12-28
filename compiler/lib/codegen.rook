@@ -10,7 +10,7 @@ import option: Option
 import pl011: Pl011
 import program: SourceFile
 import region: List, Region
-import target_aarch64: Target, GEN_OVERFLOW, GEN_DIV0, GEN_SHIFT, GEN_SHIFTLOST, GEN_STACK, TGT_ACC, TGT_SECOND, TGT_ARG0, TGT_EQ, TGT_NE, TGT_BELOW, TGT_BELOW_EQ, TGT_ABOVE, TGT_ABOVE_EQ
+import target_aarch64: Target, GEN_OVERFLOW, GEN_DIV0, GEN_SHIFT, GEN_SHIFTLOST, GEN_STACK, TGT_ACC, TGT_SECOND, TGT_ARG0, TGT_RESULT, TGT_EQ, TGT_NE, TGT_BELOW, TGT_BELOW_EQ, TGT_ABOVE, TGT_ABOVE_EQ
 import text: Text
 import textmap: TextMap
 
@@ -395,15 +395,7 @@ pub struct Codegen {
 
     /// Puts the address of a `Bytes` value holding the bytes with this hex in x0.
     mut fn string(hex: Text) {
-        label: u64 = .string_label(hex)
-        .o4()
-        .ob("adrp x0, .Lbytes_")
-        .num(label)
-        .nl()
-        .o4()
-        .ob("add x0, x0, :lo12:.Lbytes_")
-        .num(label)
-        .nl()
+        .t.address_of(.numbered(".Lbytes_", .string_label(hex)), TGT_ACC, true)
     }
 
     /// `rook_handler_table`: one record of five words for every handler.
@@ -543,19 +535,7 @@ pub struct Codegen {
 
     mut fn call_panic(line: u64) {
         label: u64 = .file_label(copy(.fn_file))
-        .o4()
-        .ob("adr x2, .Lfile_")
-        .num(label)
-        .nl()
-        .o4()
-        .ob("mov x3, #")
-        .num(.c.basename(.fn_file).len())
-        .nl()
-        .o4()
-        .ob("ldr x4, =")
-        .num(line)
-        .nl()
-        .emit("bl rook_panic")
+        .t.call_panic(.numbered(".Lfile_", label), .c.basename(.fn_file).len(), line)
     }
 
     mut fn function(fnode: u64) {
@@ -619,7 +599,7 @@ pub struct Codegen {
         if .has(fnode, CHK_NOTE_RESULT_SLOT) {
             .result_slot = .note(fnode, CHK_NOTE_RESULT_SLOT)
             // Where to write the struct result. Stored straight from x8: x0 still holds the first argument.
-            .slot_insn("str x8,", .result_slot)
+            .t.store_slot(.result_slot, TGT_RESULT)
         }
         mut first: u64 = 0
         if .has(fnode, CHK_NOTE_SELF_SLOT) {
@@ -667,95 +647,39 @@ pub struct Codegen {
 
     // ---- helpers -----------------------------------------------------------------------------------
 
-    /// The instruction `insn x?, [slot]` for a slot (`insn` includes the register and the comma).
-    fn slot_insn(insn: Bytes, slot: u64) {
-        offset: u64 = 8 * (slot + 1)
-        if offset > 256 {
-            .o4()
-            .ob("ldr x17, =")
-            .num(offset)
-            .nl()
-            .emit("sub x17, x29, x17")
-            .o4()
-            .ob(insn)
-            .ob(" [x17]\n")
-        } else {
-            .o4()
-            .ob(insn)
-            .ob(" [x29, #-")
-            .num(offset)
-            .ob("]\n")
-        }
-    }
-
-    fn load_slot_reg(slot: u64, reg: Bytes) {
-        offset: u64 = 8 * (slot + 1)
-        if offset > 256 {
-            .o4()
-            .ob("ldr x17, =")
-            .num(offset)
-            .nl()
-            .emit("sub x17, x29, x17")
-            .o4()
-            .ob("ldr ")
-            .ob(reg)
-            .ob(", [x17]\n")
-        } else {
-            .o4()
-            .ob("ldr ")
-            .ob(reg)
-            .ob(", [x29, #-")
-            .num(offset)
-            .ob("]\n")
-        }
-    }
-
     fn load_slot(slot: u64) {
-        .load_slot_reg(slot, "x0")
+        .t.load_slot(slot, TGT_ACC)
     }
 
     fn store_slot(slot: u64) {
-        .slot_insn("str x0,", slot)
+        .t.store_slot(slot, TGT_ACC)
     }
 
-    /// The address of the `nwords` slots starting at `slot` (the lowest address) into `reg`.
-    fn region_addr(slot: u64, nwords: u64, reg: Bytes) {
-        offset: u64 = 8 * (slot + nwords)
-        if offset <= 4095 {
-            .o4()
-            .ob("sub ")
-            .ob(reg)
-            .ob(", x29, #")
-            .num(offset)
-            .nl()
-        } else {
-            .o4()
-            .ob("ldr x17, =")
-            .num(offset)
-            .nl()
-            .o4()
-            .ob("sub ")
-            .ob(reg)
-            .ob(", x29, x17\n")
-        }
+    /// The address of the `nwords` slots starting at `slot` (the lowest address) into `role`.
+    fn region_addr(slot: u64, nwords: u64, role: u64) {
+        .t.slot_address(slot, nwords, role)
     }
 
     fn region_x0(slot: u64, nwords: u64) {
-        .region_addr(slot, nwords, "x0")
+        .t.slot_address(slot, nwords, TGT_ACC)
     }
 
-    /// Copies an `n`-word struct from [x0] to [x1].
+    /// Copies an `n`-word struct from the accumulator's address to the second operand's.
     fn copy_words(n: u64) {
-        copying: loop i: u64 in 0..n {
-            .o4()
-            .ob("ldr x16, [x0, #")
-            .num(8 * i)
-            .ob("]\n")
-            .o4()
-            .ob("str x16, [x1, #")
-            .num(8 * i)
-            .ob("]\n")
-        }
+        .t.copy_words(n)
+    }
+
+    /// A label line: the code generator's own, since it is no instruction.
+    fn label(name: Text) {
+        .ot(name)
+        .ob(":\n")
+    }
+
+    /// A label named `prefix` and a number (a string's or file's).
+    fn numbered(prefix: Bytes, n: u64) -> Text {
+        mut name: Text = .text_of(prefix)
+        name.append_dec(n)
+        return name
     }
 
     mut fn push() {
@@ -784,15 +708,9 @@ pub struct Codegen {
     fn leave_to(label: Text, to_break: bool) {
         at: u64 = .loop_index(label)
         if .depth > .loop_depth.get(at) {
-            .o4()
-            .ob("add sp, sp, #")
-            .num(16 * (.depth - .loop_depth.get(at)))
-            .nl()
+            .t.drop_temps(.depth - .loop_depth.get(at))
         }
-        .o4()
-        .ob("b ")
-        .ot(if to_break { .loop_break.get(at) } else { .loop_cont.get(at) })
-        .nl()
+        .t.branch(if to_break { .loop_break.get(at) } else { .loop_cont.get(at) })
     }
 
     fn load_imm(value: u64) {
@@ -823,16 +741,15 @@ pub struct Codegen {
     }
 
     mut fn stmt(s: u64) {
-        .o4()
-        .ob("// line ")
-        .num(.line_of(s))
-        .nl()
+        mut line: Text = .text_of("line ")
+        line.append_dec(.line_of(s))
+        .t.comment(line, true)
         node: Node = .c.node_at(s)
         if node.kind.same_as("Decl") {
             init: u64 = .kid(s, 1)
             .expr(init)
             if .is_agg(.ty_of(init)) {
-                .region_addr(.note(s, CHK_NOTE_SLOT), .words(.ty_of(init)), "x1")
+                .region_addr(.note(s, CHK_NOTE_SLOT), .words(.ty_of(init)), TGT_SECOND)
                 .copy_words(.words(.ty_of(init)))
             } else {
                 .store_slot(.note(s, CHK_NOTE_SLOT))
@@ -846,12 +763,12 @@ pub struct Codegen {
                 .expr(.kid(s, 1))
                 .push()
                 .addr(target)
-                .emit("mov x1, x0")
+                .t.move_to_second()
                 .pop(TGT_ACC)
                 if .is_agg(.ty_of(target)) {
                     .copy_words(.words(.ty_of(target)))
                 } else {
-                    .emit("str x0, [x1]")
+                    .t.store_at_second()
                 }
             }
         } else if node.kind.same_as("ExprStmt") {
@@ -860,17 +777,10 @@ pub struct Codegen {
             else_label: Text = .new_label_b("else")
             end_label: Text = .new_label_b("endif")
             .expr(.kid(s, 0))
-            .o4()
-            .ob("cbz x0, ")
-            .ot(else_label)
-            .nl()
+            .t.branch_if_zero(else_label)
             .block(.kid(s, 1))
-            .o4()
-            .ob("b ")
-            .ot(end_label)
-            .nl()
-            .ot(else_label)
-            .ob(":\n")
+            .t.branch(end_label)
+            .label(else_label)
             if .kid(s, 2) != 0 {
                 if .kind_is(.kid(s, 2), "If") {
                     .stmt(.kid(s, 2))
@@ -878,19 +788,14 @@ pub struct Codegen {
                     .block(.kid(s, 2))
                 }
             }
-            .ot(end_label)
-            .ob(":\n")
+            .label(end_label)
         } else if node.kind.same_as("Loop") {
             start: Text = .new_label_b("loop")
             end: Text = .new_label_b("endloop")
-            .ot(start)
-            .ob(":\n")
+            .label(start)
             if .kid(s, 0) != 0 {
                 .expr(.kid(s, 0))
-                .o4()
-                .ob("cbz x0, ")
-                .ot(end)
-                .nl()
+                .t.branch_if_zero(end)
             }
             .loop_names.push(copy(node.text))
             .loop_cont.push(copy(start))
@@ -898,12 +803,8 @@ pub struct Codegen {
             .loop_depth.push(.depth)
             .block(.kid(s, 1))
             .pop_loop()
-            .o4()
-            .ob("b ")
-            .ot(start)
-            .nl()
-            .ot(end)
-            .ob(":\n")
+            .t.branch(start)
+            .label(end)
         } else if node.kind.same_as("ForRange") {
             // The end is evaluated once. The variable can't overflow when incremented, because it is
             // always below the end.
@@ -915,32 +816,22 @@ pub struct Codegen {
             .store_slot(slot)
             .expr(.kid(s, 2))
             .store_slot(.note(s, CHK_NOTE_END_SLOT))
-            .ot(cond)
-            .ob(":\n")
+            .label(cond)
             .load_slot(slot)
-            .load_slot_reg(.note(s, CHK_NOTE_END_SLOT), "x1")
-            .emit("cmp x0, x1")
-            .o4()
-            .ob(if .signed(.ty_of(s)) { "b.ge " } else { "b.hs " })
-            .ot(end)
-            .nl()
+            .t.load_slot(.note(s, CHK_NOTE_END_SLOT), TGT_SECOND)
+            .t.branch_if(TGT_ABOVE_EQ, .signed(.ty_of(s)), end)
             .loop_names.push(.c.first_word(node.text))
             .loop_cont.push(copy(step))
             .loop_break.push(copy(end))
             .loop_depth.push(.depth)
             .block(.kid(s, 3))
             .pop_loop()
-            .ot(step)
-            .ob(":\n")
+            .label(step)
             .load_slot(slot)
-            .emit("add x0, x0, #1")
+            .t.add_imm(1, TGT_ACC)
             .store_slot(slot)
-            .o4()
-            .ob("b ")
-            .ot(cond)
-            .nl()
-            .ot(end)
-            .ob(":\n")
+            .t.branch(cond)
+            .label(end)
         } else if node.kind.same_as("Break") {
             .leave_to(node.text, true)
         } else if node.kind.same_as("Continue") {
@@ -954,14 +845,11 @@ pub struct Codegen {
             if value != 0 {
                 .expr(value)
                 if .is_agg(.ty_of(value)) {
-                    .load_slot_reg(.result_slot, "x1")
+                    .t.load_slot(.result_slot, TGT_SECOND)
                     .copy_words(.words(.ty_of(value)))
                 }
             }
-            .o4()
-            .ob("b ")
-            .ot(.ret_label)
-            .nl()
+            .t.branch(.ret_label)
         }
     }
 
@@ -980,10 +868,7 @@ pub struct Codegen {
         if kind.same_as("Int") or kind.same_as("Char") {
             .load_imm(chk_num_bits(.c.literal_value(e)))
         } else if kind.same_as("Bool") {
-            .o4()
-            .ob("mov x0, #")
-            .num(if node.text.same_as("true") { 1 } else { 0 })
-            .nl()
+            .load_imm(if node.text.same_as("true") { 1 } else { 0 })
         } else if kind.same_as("Str") {
             .string(.hex_after_x(e))
         } else if kind.same_as("Name") {
@@ -991,7 +876,7 @@ pub struct Codegen {
         } else if kind.same_as("Access") {
             .addr(e)
             if not .is_agg(.ty_of(e)) {
-                .emit("ldr x0, [x0]")
+                .t.load(64, 0, TGT_ACC, TGT_ACC)
             }
         } else if kind.same_as("StructLit") {
             .struct_lit(e)
@@ -1005,7 +890,7 @@ pub struct Codegen {
             } else {
                 n: u64 = .words(.ty_of(e))
                 .addr(.kid(e, 0))
-                .region_addr(.note(e, CHK_NOTE_TEMP), n, "x1")
+                .region_addr(.note(e, CHK_NOTE_TEMP), n, TGT_SECOND)
                 .copy_words(n)
                 .region_x0(.note(e, CHK_NOTE_TEMP), n)
             }
@@ -1020,27 +905,19 @@ pub struct Codegen {
             else_label: Text = .new_label_b("ifelse")
             end_label: Text = .new_label_b("ifend")
             .expr(.kid(e, 0))
-            .o4()
-            .ob("cbz x0, ")
-            .ot(else_label)
-            .nl()
+            .t.branch_if_zero(else_label)
             .expr(.kid(e, 1))
-            .o4()
-            .ob("b ")
-            .ot(end_label)
-            .nl()
-            .ot(else_label)
-            .ob(":\n")
+            .t.branch(end_label)
+            .label(else_label)
             .expr(.kid(e, 2))
-            .ot(end_label)
-            .ob(":\n")
+            .label(end_label)
         } else if kind.same_as("Call") {
             .expr_call(e)
         } else if kind.same_as("SelfValue") {
             .load_slot(.self_slot)          // the actor's fields' address
         } else if kind.same_as("SelfRef") {
             .load_slot(.self_slot)          // the actor's fields' address ...
-            .emit("bl raven_self")          // ... and Raven adds the generation (decision 197)
+            .t.call(.text_of("raven_self"))  // ... and Raven adds the generation (decision 197)
         } else if kind.same_as("Narrow") {
             .expr(.kid(e, 0))               // the same reference
         } else if kind.same_as("Spawn") {
@@ -1074,7 +951,7 @@ pub struct Codegen {
         } else {
             .addr(e)                        // a struct: its address
             if not .is_agg(.ty_of(e)) {
-                .emit("ldr x0, [x0]")       // a `mut` number parameter
+                .t.load(64, 0, TGT_ACC, TGT_ACC)    // a `mut` number parameter
             }
         }
     }
@@ -1085,14 +962,9 @@ pub struct Codegen {
         args: List<u64> = copy(node.kids)
         if callee.same_as("load8") or callee.same_as("load16") or callee.same_as("load32") or callee.same_as("load64") {
             .expr(args.get(0))
-            .o4()
-            .ob(if callee.same_as("load8") { "ldrb w0" } else if callee.same_as("load16") { "ldrh w0" } else if callee.same_as("load32") { "ldr w0" } else { "ldr x0" })
-            .ob(", [x0]\n")                 // exactly one access
+            .t.load(if callee.same_as("load8") { 8 } else if callee.same_as("load16") { 16 } else if callee.same_as("load32") { 32 } else { 64 }, 0, TGT_ACC, TGT_ACC)    // exactly one access
         } else if callee.same_as("words_of") {
-            .o4()
-            .ob("mov x0, #")
-            .num(if .has(e, CHK_NOTE_WORDS) { .note(e, CHK_NOTE_WORDS) } else { 1 })
-            .nl()
+            .load_imm(if .has(e, CHK_NOTE_WORDS) { .note(e, CHK_NOTE_WORDS) } else { 1 })
         } else if callee.same_as("store_element") {
             words: u64 = if .has(e, CHK_NOTE_WORDS) { .note(e, CHK_NOTE_WORDS) } else { 1 }
             .expr(args.get(0))
@@ -1102,16 +974,11 @@ pub struct Codegen {
             .expr(args.get(2))              // the value (a struct gives its address)
             .pop(TGT_ARG0 + 2)                      // index
             .pop(TGT_ARG0 + 3)                      // base
-            .o4()
-            .ob("mov x16, #")
-            .num(8 * words)
-            .nl()
-            .emit("mul x2, x2, x16")
-            .emit("add x1, x3, x2")         // where the slot is
+            .t.element_address(8 * words, TGT_ARG0 + 2, TGT_ARG0 + 3, TGT_SECOND)  // where the slot is
             if .is_agg(.ty_of(args.get(2))) {
                 .copy_words(words)
             } else {
-                .emit("str x0, [x1]")
+                .t.store_at_second()
             }
         } else if callee.same_as("load_element") {
             words: u64 = if .has(e, CHK_NOTE_WORDS) { .note(e, CHK_NOTE_WORDS) } else { 1 }
@@ -1119,72 +986,56 @@ pub struct Codegen {
             .push()
             .expr(args.get(1))
             .pop(TGT_ARG0 + 1)                      // base
-            .o4()
-            .ob("mov x16, #")
-            .num(8 * words)
-            .nl()
-            .emit("mul x0, x0, x16")
-            .emit("add x0, x1, x0")         // where the slot is
+            .t.element_address(8 * words, TGT_ACC, TGT_ARG0 + 1, TGT_ACC)          // where the slot is
             if .is_agg(.ty_of(e)) {
-                .region_addr(.note(e, CHK_NOTE_TEMP), words, "x1")
+                .region_addr(.note(e, CHK_NOTE_TEMP), words, TGT_SECOND)
                 .copy_words(words)
                 .region_x0(.note(e, CHK_NOTE_TEMP), words)
             } else {
-                .emit("ldr x0, [x0]")
+                .t.load(64, 0, TGT_ACC, TGT_ACC)
             }
         } else if callee.same_as("watch") {
             .expr(args.get(0))
             .push()
             .expr(args.get(1))
-            .emit("mov x1, x0")             // who to tell
+            .t.move_to_second()             // who to tell
             .pop(TGT_ACC)                      // the actor watched
-            .o4()
-            .ob("mov x2, #")
-            .num(.note(e, CHK_NOTE_NUMBER))  // the number of `restarted`
-            .nl()
-            .o4()
-            .ob("mov x3, #")
-            .num(if .has(e, CHK_NOTE_STOPPED) { .note(e, CHK_NOTE_STOPPED) } else { 0 })
-            .nl()
-            .emit("bl raven_watch")
+            .t.load_imm(.note(e, CHK_NOTE_NUMBER), TGT_ARG0 + 2)    // the number of `restarted`
+            .t.load_imm(if .has(e, CHK_NOTE_STOPPED) { .note(e, CHK_NOTE_STOPPED) } else { 0 }, TGT_ARG0 + 3)
+            .t.call(.text_of("raven_watch"))
         } else if callee.same_as("stop") {
             if args.len() > 0 {
                 .expr(args.get(0))          // the actor to end, or the domain
                 if .is_agg(.ty_of(args.get(0))) {       // a `Domain`: its handle is the word in it (decision 201)
-                    .emit("ldr x0, [x0]")
-                    .emit("bl raven_stop_domain")
+                    .t.load(64, 0, TGT_ACC, TGT_ACC)
+                    .t.call(.text_of("raven_stop_domain"))
                 } else {
-                    .emit("bl raven_stop")
+                    .t.call(.text_of("raven_stop"))
                 }
             } else {
-                .emit("bl raven_stop_self")
+                .t.call(.text_of("raven_stop_self"))
             }
         } else if callee.same_as("revoke") {
             .expr(args.get(0))              // the reference; the new one comes back in x0 (decision 207)
-            .emit("bl raven_revoke")
+            .t.call(.text_of("raven_revoke"))
         } else if callee.same_as("actor_address") {
             .expr(args.get(0))              // a reference: the address is its low 32 bits, the generation the high
-            .emit("mov w0, w0")
+            .t.normalise(false, 32, false)
         } else if callee.same_as("actor_reference") {
             .expr(args.get(0))              // the whole word: address and generation (decision 197)
         } else if callee.same_as("handler_number") {
-            .o4()
-            .ob("mov x0, #")
-            .num(.note(e, CHK_NOTE_NUMBER))
-            .nl()
+            .load_imm(.note(e, CHK_NOTE_NUMBER))
         } else if callee.same_as("store8") or callee.same_as("store16") or callee.same_as("store32") or callee.same_as("store64") {
             .expr(args.get(0))
             .push()
             .expr(args.get(1))
-            .emit("mov x1, x0")
+            .t.move_to_second()
             .pop(TGT_ACC)
-            .o4()
-            .ob(if callee.same_as("store8") { "strb w1" } else if callee.same_as("store16") { "strh w1" } else if callee.same_as("store32") { "str w1" } else { "str x1" })
-            .ob(", [x0]\n")
+            .t.store(if callee.same_as("store8") { 8 } else if callee.same_as("store16") { 16 } else if callee.same_as("store32") { 32 } else { 64 })
         } else if callee.same_as("panic") {
             .expr(args.get(0))              // a Bytes value's address
-            .emit("ldr x1, [x0, #8]")
-            .emit("ldr x0, [x0]")
+            .t.load(64, 8, TGT_ARG0 + 1, TGT_ACC)   // its length ...
+            .t.load(64, 0, TGT_ACC, TGT_ACC)        // ... and its bytes' address
             .call_panic(.line_of(e))
         } else {
             .call(callee, 0, false, args, .ty_of(e), if .has(e, CHK_NOTE_TEMP) { .note(e, CHK_NOTE_TEMP) } else { 0 })
@@ -1207,23 +1058,15 @@ pub struct Codegen {
         mut else_label: Text = .c.empty()
         mut has_else: bool = false
         if .c.types.get(ty).kind == CHK_ENUM {
-            .emit("ldr x16, [x0]")          // the tag
+            .t.load_tag()
             dispatching: loop k: u64 in 0..(arms.len()) {
                 pats: List<u64> = copy(.c.node_at(.kid(arms.get(k), 0)).kids)
                 each: loop j: u64 in 0..(pats.len()) {
-                    .o4()
-                    .ob("cmp x16, #")
-                    .num(.c.variants.get(.note(pats.get(j), CHK_NOTE_VARIANT) - 1).tag)
-                    .nl()
-                    .o4()
-                    .ob("b.eq ")
-                    .ot(labels.get(k))
-                    .nl()
+                    .t.branch_if_tag(.c.variants.get(.note(pats.get(j), CHK_NOTE_VARIANT) - 1).tag, labels.get(k))
                 }
             }
         } else {
             is_signed: bool = .is_int(ty) and .signed(ty)
-            below: Bytes = if is_signed { "b.lt " } else { "b.lo " }
             testing: loop k: u64 in 0..(arms.len()) {
                 if .kid(arms.get(k), 0) == 0 {
                     else_label = copy(labels.get(k))
@@ -1236,44 +1079,28 @@ pub struct Codegen {
                     lo: u64 = .value_bits(p, CHK_NOTE_LO)
                     hi: u64 = .value_bits(p, CHK_NOTE_HI)
                     .t.load_imm(lo, TGT_SECOND)
-                    .emit("cmp x0, x1")
                     if hi == lo + 1 {
-                        .o4()
-                        .ob("b.eq ")
-                        .ot(labels.get(k))
-                        .nl()
+                        .t.branch_if(TGT_EQ, is_signed, labels.get(k))
                         continue each2
                     }
-                    // A range: lo <= x0 < hi.
+                    // A range: lo <= the subject < hi.
                     outside: Text = .new_label_b("outside")
-                    .o4()
-                    .ob(below)
-                    .ot(outside)
-                    .nl()
+                    .t.branch_if(TGT_BELOW, is_signed, outside)
                     .t.load_imm(hi, TGT_SECOND)
-                    .emit("cmp x0, x1")
-                    .o4()
-                    .ob(below)
-                    .ot(labels.get(k))
-                    .nl()
-                    .ot(outside)
-                    .ob(":\n")
+                    .t.branch_if(TGT_BELOW, is_signed, labels.get(k))
+                    .label(outside)
                 }
             }
         }
         if has_else {
-            .o4()
-            .ob("b ")
-            .ot(else_label)
-            .nl()
+            .t.branch(else_label)
         } else {
             // The checker proved every value is matched, so this is never reached.
-            .emit("brk #0x52")
+            .t.trap(0x52)
         }
         bodies: loop k: u64 in 0..(arms.len()) {
             arm: u64 = arms.get(k)
-            .ot(labels.get(k))
-            .ob(":\n")
+            .label(labels.get(k))
             if .kid(arm, 0) != 0 {
                 pats: List<u64> = copy(.c.node_at(.kid(arm, 0)).kids)
                 binding: loop j: u64 in 0..(pats.len()) {
@@ -1284,15 +1111,10 @@ pub struct Codegen {
                         slots: loop i: u64 in 0..count {
                             .load_slot(.note(m, CHK_NOTE_SUBJECT_SLOT))
                             offset: u64 = .c.slot_rows.get(start + 3 * i + 1)
-                            .o4()
                             if .c.slot_rows.get(start + 3 * i + 2) == 1 {
-                                .ob("add x0, x0, #")      // lent: its address
-                                .num(8 * offset)
-                                .nl()
+                                .t.add_imm(8 * offset, TGT_ACC)            // lent: its address
                             } else {
-                                .ob("ldr x0, [x0, #")
-                                .num(8 * offset)
-                                .ob("]\n")
+                                .t.load(64, 8 * offset, TGT_ACC, TGT_ACC)
                             }
                             .store_slot(.c.slot_rows.get(start + 3 * i))
                         }
@@ -1307,13 +1129,9 @@ pub struct Codegen {
             } else {
                 .expr(body)
             }
-            .o4()
-            .ob("b ")
-            .ot(end)
-            .nl()
+            .t.branch(end)
         }
-        .ot(end)
-        .ob(":\n")
+        .label(end)
     }
 
     /// Is this arm body a statement (not a value)?
@@ -1330,17 +1148,10 @@ pub struct Codegen {
         summing: loop j: u64 in 0..(rows.len()) {
             used += .words(.c.fields.get(rows.get(j)).ty)
         }
-        .region_addr(temp, .words(ty), "x1")
-        .o4()
-        .ob("mov x16, #")
-        .num(.c.variants.get(variant - 1).tag)
-        .nl()
-        .emit("str x16, [x1]")
+        .region_addr(temp, .words(ty), TGT_SECOND)
+        .t.store_tag(.c.variants.get(variant - 1).tag)
         zeroing: loop i: u64 in used..(.words(ty)) {
-            .o4()
-            .ob("str xzr, [x1, #")
-            .num(8 * i)
-            .ob("]\n")
+            .t.clear_word(8 * i)
         }
     }
 
@@ -1372,10 +1183,7 @@ pub struct Codegen {
             st: u64 = .note(e, CHK_NOTE_STRUCT)
             offset: u64 = .c.field_offset(.c.fields_of(st, false), node.text)
             if offset > 0 {
-                .o4()
-                .ob("add x0, x0, #")
-                .num(8 * offset)
-                .nl()
+                .t.add_imm(8 * offset, TGT_ACC)
             }
         } else {
             .expr(e)                        // a fresh struct: already an address
@@ -1399,10 +1207,7 @@ pub struct Codegen {
             popping: loop j: u64 in 0..n {
                 .pop(TGT_ARG0 + (n - 1 - j))
             }
-            .o4()
-            .ob("bl ")
-            .ot(.symbol_of(.note(e, CHK_NOTE_SIG)))
-            .nl()
+            .t.call(.symbol_of(.note(e, CHK_NOTE_SIG)))
             .region_x0(temp, .words(st))
             return
         }
@@ -1416,17 +1221,14 @@ pub struct Codegen {
             fty: u64 = .c.fields.get(rows.get(k)).ty
             offset: u64 = .c.field_offset(rows, name) + (if variant != 0 { 1 } else { 0 })
             .expr(.kid(inits.get(k), 0))
-            .region_addr(temp, .words(st), "x1")
+            .region_addr(temp, .words(st), TGT_SECOND)
             if offset > 0 {
-                .o4()
-                .ob("add x1, x1, #")
-                .num(8 * offset)
-                .nl()
+                .t.add_imm(8 * offset, TGT_SECOND)
             }
             if .is_agg(fty) {
                 .copy_words(.words(fty))
             } else {
-                .emit("str x0, [x1]")
+                .t.store_at_second()
             }
         }
         if variant != 0 {
@@ -1454,7 +1256,7 @@ pub struct Codegen {
         args_slot: u64 = .note(e, CHK_NOTE_ARGS_SLOT)
         if domain != 0 {
             .expr(domain)                       // a `Domain` is a struct of one word: the address of its value
-            .emit("ldr x0, [x0]")               // ... and the word is the domain's handle (decision 201)
+            .t.load(64, 0, TGT_ACC, TGT_ACC)    // ... and the word is the domain's handle (decision 201)
             .push()
         }
         mut at: u64 = 0
@@ -1463,14 +1265,14 @@ pub struct Codegen {
             arg: u64 = args.get(k)
             .expr(arg)
             n: u64 = .words(.ty_of(arg))
-            .region_addr(args_slot, args_words - at, "x1")
+            .region_addr(args_slot, args_words - at, TGT_SECOND)
             if .is_agg(.ty_of(arg)) {
                 .copy_words(n)
                 if .c.is_mmio(.ty_of(arg)) and .c.is_separate(.ty_of(e)) {
                     devices = devices or (1 shl at)
                 }
             } else {
-                .emit("str x0, [x1]")
+                .t.store_at_second()
             }
             at += n
         }
@@ -1481,35 +1283,25 @@ pub struct Codegen {
         summing: loop j: u64 in 0..(fields.len()) {
             actor_words += .words(.c.fields.get(fields.get(j)).ty)
         }
-        .o4()
-        .ob("mov x0, #")
-        .num(actor_words)
-        .nl()
-        .o4()
-        .ob("adr x1, ")
-        .ot(.asm_name(copy(.c.types.get(act).name)))
-        .ob("__Dispatch\n")
-        .o4()
-        .ob("adr x2, ")
-        .ot(.asm_name(copy(.c.types.get(act).name)))
-        .ob("__Start\n")
-        .region_addr(args_slot, args_words, "x3")
-        .o4()
-        .ob("mov x4, #")
-        .num(args_words)
-        .nl()
+        .t.load_imm(actor_words, TGT_ARG0)
+        mut dispatch: Text = .asm_name(copy(.c.types.get(act).name))
+        dispatch.append("__Dispatch")
+        .t.address_of(dispatch, TGT_ARG0 + 1, false)
+        mut start: Text = .asm_name(copy(.c.types.get(act).name))
+        start.append("__Start")
+        .t.address_of(start, TGT_ARG0 + 2, false)
+        .region_addr(args_slot, args_words, TGT_ARG0 + 3)
+        .t.load_imm(args_words, TGT_ARG0 + 4)
+        // an actor in a domain of its own is made by a different call (decision 175)
         if .c.is_separate(act) {
-            .o4()
-            .ob("mov x5, #")
-            .num(devices)
-            .nl()
+            .t.load_imm(devices, TGT_ARG0 + 5)
             if domain != 0 {
                 .pop(TGT_ARG0 + 6)                      // the domain it goes in, or 0: a domain of its own (decision 201)
             } else {
-                .emit("mov x6, #0")
+                .t.load_imm(0, TGT_ARG0 + 6)
             }
         }
-        .emit(if .c.is_separate(act) { "bl raven_spawn_separate" } else { "bl raven_spawn_actor" })
+        .t.call(.text_of(if .c.is_separate(act) { "raven_spawn_separate" } else { "raven_spawn_actor" }))
     }
 
     /// `raven_send(target, handler number, payload, words)`; a `reliable` handler calls `raven_send_reliable`.
@@ -1524,32 +1316,26 @@ pub struct Codegen {
             arg: u64 = args.get(k)
             .expr(arg)
             n: u64 = .words(.ty_of(arg))
-            .region_addr(payload, payload_words - at, "x1")    // where word `at` goes
+            .region_addr(payload, payload_words - at, TGT_SECOND)  // where word `at` goes
             if .is_agg(.ty_of(arg)) {
                 .copy_words(n)
             } else {
-                .emit("str x0, [x1]")
+                .t.store_at_second()
             }
             at += n
         }
         .pop(TGT_ACC)
-        .o4()
-        .ob("mov x1, #")
-        .num(.note(e, CHK_NOTE_HANDLER_INDEX))
-        .nl()
-        .region_addr(payload, payload_words, "x2")
-        .o4()
-        .ob("mov x3, #")
-        .num(payload_words)
-        .nl()
+        .t.load_imm(.note(e, CHK_NOTE_HANDLER_INDEX), TGT_ARG0 + 1)
+        .region_addr(payload, payload_words, TGT_ARG0 + 2)
+        .t.load_imm(payload_words, TGT_ARG0 + 3)
         sig: u64 = .note(e, CHK_NOTE_SIG)
         if .c.sigs.get(sig).handler.same_as("reliable") {
             temp: u64 = .note(e, CHK_NOTE_TEMP)
-            .region_addr(temp, .words(.ty_of(e)), "x8")
-            .emit("bl raven_send_reliable")
+            .region_addr(temp, .words(.ty_of(e)), TGT_RESULT)
+            .t.call(.text_of("raven_send_reliable"))
             .region_x0(temp, .words(.ty_of(e)))
         } else {
-            .emit("bl raven_send")
+            .t.call(.text_of("raven_send"))
         }
     }
 
@@ -1585,12 +1371,9 @@ pub struct Codegen {
             .pop(TGT_ARG0 + (n - 1 - j))
         }
         if .is_agg(ret) {
-            .region_addr(temp, .words(ret), "x8")
+            .region_addr(temp, .words(ret), TGT_RESULT)
         }
-        .o4()
-        .ob("bl ")
-        .ot(symbol)
-        .nl()
+        .t.call(symbol)
         if .is_agg(ret) {
             .region_x0(temp, .words(ret))
         } else if ret != .c.unit {

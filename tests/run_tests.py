@@ -1714,11 +1714,7 @@ CODEGEN_PY_NOT_YET = set()
 
 # The functions of compiler/lib/codegen.rook still writing AArch64 text themselves (porting plan 4.3): the set
 # shrinks as each area moves to compiler/lib/target_aarch64.rook, and is empty when 4.3 is finished.
-CODEGEN_ROOK_NOT_YET = {"addr", "call_panic", "call_symbol", "copy_words", "dispatcher", "expr", "expr_call",
-                        "expr_name", "function", "gen_match", "gen_spawn", "handler_table", "leave_to",
-                        "load_message_words", "load_slot", "load_slot_reg", "program", "region_addr", "region_x0",
-                        "send", "slot_insn", "start_stub", "stmt", "store_slot", "string", "struct_lit",
-                        "variant_value"}
+CODEGEN_ROOK_NOT_YET = {"dispatcher", "function", "handler_table", "load_message_words", "program", "start_stub"}
 
 
 def target_text_in(source, cls="Gen"):
@@ -1840,15 +1836,15 @@ def check_codegen_operations():
 def check_codegen_rook_operations():
     """The self-hosted code generator says what to do and its target how AArch64 spells it (porting plan 4.3): no
     method of compiler/lib/codegen.rook outside CODEGEN_ROOK_NOT_YET has an instruction, directive or register name
-    in its strings. Checked on codegen.rook, and on copies with an instruction put back into `unary`, a register
-    into `binary`, and a converted method put in the set."""
+    in its strings. Checked on codegen.rook, and on copies with an instruction put back into `unary` and into
+    `binary`, and a converted method put in the set."""
     source = open(os.path.join(ROOT, "compiler", "lib", "codegen.rook")).read()
     problems = codegen_text_problems(source, CODEGEN_ROOK_NOT_YET, rook=True)
     if problems:
         return "; ".join(problems)
     for old, new, want in [
             (".t.neg_checked(.bits(ty), .signed(ty), line)", '.emit("negs x0, x0")', "unary writes AArch64 text"),
-            (".t.move_to_second()", '.emit("mov x1, x0")', "binary writes AArch64 text")]:
+            (".t.compare_set(TGT_EQ, s)", '.emit("cset x0, eq")', "binary writes AArch64 text")]:
         if source.count(old) != 1:
             return f"the self-check's text {old!r} is not in codegen.rook once; update the check"
         found = codegen_text_problems(source.replace(old, new), CODEGEN_ROOK_NOT_YET, rook=True)

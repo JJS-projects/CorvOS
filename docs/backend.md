@@ -111,6 +111,14 @@ spelling only (decision 238):
   one. Fledgling's target asks its code generator for both instead. A Rook struct cannot
   hold the code generator that holds it, so here the target owns them, and `codegen.rook`
   asks the target.
+- A symbol or label is a `Text` (decision 239). Rook has no formatting, so `codegen.rook`
+  builds `.Lbytes_N` or `Actor__Dispatch` itself, and makes a runtime function's name a
+  `Text` with `text_of` before `call(...)`. A `bits`, `offset` or `role` is a number, and
+  Fledgling's default arguments are written out: `load(64, 0, TGT_ACC, TGT_ACC)` is
+  Fledgling's `load()`.
+- The slot operations (`load_slot`, `store_slot`, `slot_address`) came with the second
+  area rather than the third. A role turned into a register in `codegen.rook` would have
+  been a second copy of the target's table of registers.
 
 ## 3. Before and after
 
