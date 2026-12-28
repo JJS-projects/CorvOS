@@ -25,12 +25,12 @@ pub struct Program {
     pub error_col: u64
     pub error_file: u64             // the file number the error is in
 
-    new(region: Region, stream: Text) {
+    new(region: Region, stream: iso Text) {
         .region = copy(region)
-        .stream = copy(stream)
+        .stream = consume(stream)
         .files = List(region: region)
         no_tokens: List<Token> = List(region: region)
-        .parser = Parser(region: region, tokens: no_tokens)
+        .parser = Parser(region: region, tokens: consume(no_tokens))
         .root = 0
         .failed = false
         .error = Text(region: region)
@@ -63,8 +63,8 @@ pub struct Program {
     }
 
     /// Lexes and parses the file whose text is `source` as file number `number`.
-    mut fn load_file(source: Text, number: u64) {
-        mut lexer: Lexer = Lexer(region: .region, source: source)
+    mut fn load_file(source: iso Text, number: u64) {
+        mut lexer: Lexer = Lexer(region: .region, source: consume(source))
         lexer.run()
         if lexer.failed {
             .failed = true
@@ -74,7 +74,7 @@ pub struct Program {
             .error_file = number
             return
         }
-        file_root: u64 = .parser.parse_file(lexer.tokens, number)
+        file_root: u64 = .parser.parse_file(lexer.tokens.take(), number)
         if .parser.failed {
             .failed = true
             .error = copy(.parser.error)

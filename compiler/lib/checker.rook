@@ -266,6 +266,7 @@ pub struct Checker {
     generic_variants: TextMap<u64>      // variant of a generic enum -> that enum's template
     generic_types: TextMap<u64>         // the templates declared so far
     methods: TextMap<u64>               // "Owner.name" -> signature (methods, handlers)
+    copy_needs: List<u64>               // per type: 2 when `copy(...)` does more than copy its words, else 1 (decision 240)
     builtins: TextMap<u64>
     pub handler_numbers: TextMap<u64>
     pub imports: List<TextMap<u64>>     // by file number: name -> the file number it is imported from
@@ -308,9 +309,9 @@ pub struct Checker {
     pub error_col: u64
     pub error_file: u64
 
-    new(region: Region, nodes: List<Node>, files: List<SourceFile>, root: u64, generics: TextMap<u64>) {
+    new(region: Region, nodes: iso List<Node>, files: List<SourceFile>, root: u64, generics: TextMap<u64>) {
         .region = copy(region)
-        .nodes = copy(nodes)
+        .nodes = consume(nodes)
         .files = copy(files)
         .root = root
         .generics = copy(generics)
@@ -331,6 +332,7 @@ pub struct Checker {
         .generic_variants = TextMap(region: region)
         .generic_types = TextMap(region: region)
         .methods = TextMap(region: region)
+        .copy_needs = List(region: region)
         .builtins = TextMap(region: region)
         .handler_numbers = TextMap(region: region)
         .imports = List(region: region)
@@ -1024,6 +1026,173 @@ pub struct Checker {
     }
 
     /// Size in words. A struct or enum can't contain itself by value.
+    /// The `copy` block among the methods of `decl`, or 0.
+    fn copy_block(decl: u64) -> u64 {
+        methods: Node = .nodes.get(.kid(decl, 2))
+        finding: loop k: u64 in 0..(methods.kids.len()) {
+            if .name_of(methods.kids.get(k)).same_as("copy") {
+                return methods.kids.get(k)
+            }
+        }
+        return 0
+    }
+
+    /// Does `copy(...)` of `ty` do more than copy its words? It does for a struct with a `copy` block,
+    /// and for a struct or enum holding such a value (decision 240).
+    fn copy_needed(ty: u64) -> bool {
+        info: TypeInfo = .types.get(ty)
+        if info.kind == CHK_STRUCT {
+            if .copy_block(info.decl) != 0 {
+                return true
+            }
+            rows: List<u64> = .fields_of(ty, false)
+            fields: loop k: u64 in 0..(rows.len()) {
+                if .copy_needed(.fields.get(rows.get(k)).ty) {
+                    return true
+                }
+            }
+        } else if info.kind == CHK_ENUM {
+            variants: loop v: u64 in 0..(.variants.len()) {
+                if .variants.get(v).enum_id == ty {
+                    rows: List<u64> = .fields_of(v, true)
+                    fields: loop k: u64 in 0..(rows.len()) {
+                        if .copy_needed(.fields.get(rows.get(k)).ty) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /// `copy_needed`, as worked out once every type is sized.
+    pub fn needs_copy(ty: u64) -> bool {
+        if ty < .copy_needs.len() {
+            return .copy_needs.get(ty) == 2
+        }
+        return .copy_needed(ty)
+    }
+
+    /// A node the checker writes, at the place of node `at` (a `copy` method, decision 240).
+    mut fn written(kind: Bytes, at: u64, text: Text, kids: List<u64>) -> u64 {
+        place: Node = .nodes.get(at)
+        .nodes.push(Node(kind: .text_of(kind), text: copy(text), line: place.line, col: place.col, parens: false,
+                         kids: copy(kids), file: place.file, visible_in: 0, generic_base: .empty()))
+        return .nodes.len() - 1
+    }
+
+    /// A group node the checker writes (no position of its own).
+    mut fn written_group(kind: Bytes, at: u64, kids: List<u64>) -> u64 {
+        made: u64 = .written(kind, at, .empty(), kids)
+        mut n: Node = .nodes.get(made)
+        n.line = 0
+        n.col = 0
+        .nodes.set(made, n)
+        return made
+    }
+
+    /// `.name`, or `name` alone when `own` is false.
+    mut fn written_name(at: u64, name: Text, own: bool) -> u64 {
+        none: List<u64> = List(region: .region)
+        if own {
+            mut obj: List<u64> = List(region: .region)
+            obj.push(0)
+            return .written("Access", at, name, obj)
+        }
+        return .written("Name", at, name, none)
+    }
+
+    /// `copy(value)`.
+    mut fn written_copy(at: u64, value: u64) -> u64 {
+        mut kids: List<u64> = List(region: .region)
+        kids.push(value)
+        return .written("Copy", at, .empty(), kids)
+    }
+
+    /// Writes the `copy` method that `copy(...)` runs on the new value, in Rook, when its words are not
+    /// enough (decision 240), as Fledgling's `copy_method` does. A struct copies each field that needs
+    /// it, then runs its own `copy` block: `.f = copy(.f)`. An enum rebuilds its value from copies of
+    /// its fields: `. = match . { V(f: f) => V(f: copy(f)) ... }`.
+    mut fn copy_method(ty: u64) {
+        if not .needs_copy(ty) {
+            return
+        }
+        info: TypeInfo = .types.get(ty)
+        decl: u64 = info.decl
+        none: List<u64> = List(region: .region)
+        mut stmts: List<u64> = List(region: .region)
+        if info.kind == CHK_STRUCT {
+            rows: List<u64> = .fields_of(ty, false)
+            fields: loop k: u64 in 0..(rows.len()) {
+                f: FieldInfo = .fields.get(rows.get(k))
+                if .needs_copy(f.ty) {
+                    target: u64 = .written_name(decl, f.name, true)
+                    value: u64 = .written_copy(decl, .written_name(decl, f.name, true))
+                    stmts.push(.written("Assign", decl, .text_of("="), .pair(target, value)))
+                }
+            }
+            block: u64 = .copy_block(decl)
+            if block != 0 {
+                body: u64 = .kid(block, 2)
+                mut b: Node = .nodes.get(body)
+                keeping: loop k: u64 in 0..(b.kids.len()) {
+                    stmts.push(b.kids.get(k))
+                }
+                b.kids = copy(stmts)
+                .nodes.set(body, b)
+                return
+            }
+        } else {
+            mut arms: List<u64> = List(region: .region)
+            variants: loop v: u64 in 0..(.variants.len()) {
+                if .variants.get(v).enum_id != ty {
+                    continue variants
+                }
+                vname: Text = copy(.variants.get(v).name)
+                rows: List<u64> = .fields_of(v, true)
+                mut patterns: List<u64> = List(region: .region)
+                mut body: u64 = 0
+                if rows.len() == 0 {
+                    patterns.push(.written("PatternValue", decl, .empty(), .pair(.written_name(decl, vname, false), 0)))
+                    body = .written_name(decl, vname, false)
+                } else {
+                    mut binds: List<u64> = List(region: .region)
+                    mut inits: List<u64> = List(region: .region)
+                    fields: loop k: u64 in 0..(rows.len()) {
+                        f: FieldInfo = .fields.get(rows.get(k))
+                        mut both: Text = copy(f.name)
+                        both.push(' ')
+                        both.append_text(f.name)
+                        binds.push(.written("Bind", decl, both, none))
+                        mut value: u64 = .written_name(decl, f.name, false)
+                        if .is_aggregate(f.ty) {
+                            value = .written_copy(decl, value)
+                        }
+                        mut one: List<u64> = List(region: .region)
+                        one.push(value)
+                        inits.push(.written("FieldInit", decl, f.name, one))
+                    }
+                    patterns.push(.written("PatternVariant", decl, vname, binds))
+                    body = .written("StructLit", decl, vname, inits)
+                }
+                arms.push(.written("Arm", decl, .empty(), .pair(.written_group("Patterns", decl, patterns), body)))
+            }
+            subject: u64 = .written("SelfValue", decl, .empty(), none)
+            matched: u64 = .written("MatchExpr", decl, .empty(), .pair(subject, .written_group("Arms", decl, arms)))
+            stmts.push(.written("Assign", decl, .text_of("="), .pair(.written("SelfValue", decl, .empty(), none), matched)))
+        }
+        mut fn_kids: List<u64> = List(region: .region)
+        fn_kids.push(.written_group("Params", decl, none))
+        fn_kids.push(0)
+        fn_kids.push(.written("Block", decl, .empty(), stmts))
+        made: u64 = .written("Fn", decl, .text_of("mut copy"), fn_kids)
+        group: u64 = .kid(decl, 2)
+        mut g: Node = .nodes.get(group)
+        g.kids.push(made)
+        .nodes.set(group, g)
+    }
+
     mut fn size(ty: u64, path: List<u64>) -> u64 {
         info: TypeInfo = .types.get(ty)
         if info.kind != CHK_STRUCT and info.kind != CHK_ENUM {
@@ -1706,6 +1875,13 @@ pub struct Checker {
             if .failed {
                 return
             }
+        }
+        needs: loop ty: u64 in 0..(.types.len()) {
+            .copy_needs.push(if .copy_needed(ty) { 2 } else { 1 })
+        }
+        copiers: loop k: u64 in 0..(.struct_ids.len() + .enum_ids.len()) {
+            ty: u64 = if k < .struct_ids.len() { .struct_ids.get(k) } else { .enum_ids.get(k - .struct_ids.len()) }
+            .copy_method(ty)
         }
         actors: loop k: u64 in 0..(.actor_ids.len()) {
             act: u64 = .actor_ids.get(k)
@@ -4679,7 +4855,8 @@ pub struct Checker {
             return .constant_error(e, "constants can't consume")
         }
         place: u64 = .kid(e, 0)
-        if .in_new {
+        if .in_new and .kind_is(place, "Access") {
+            // A field has no value yet in `new`; an `iso` parameter can be given to a field (decision 240).
             return .constant_error(e, "`new` gives every field its first value; there is nothing to consume yet")
         }
         pnode: Node = .nodes.get(place)

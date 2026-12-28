@@ -49,9 +49,9 @@ pub struct Parser {
     pub error_col: u64
     pub error_file: u64
 
-    new(region: Region, tokens: List<Token>) {
+    new(region: Region, tokens: iso List<Token>) {
         .region = copy(region)
-        .tokens = copy(tokens)
+        .tokens = consume(tokens)
         .i = 0
         .open = List(region: region)
         .nodes = List(region: region)
@@ -300,8 +300,8 @@ pub struct Parser {
 
     /// Parses the tokens of one file into the arena (the places of its nodes name `file`) and
     /// returns its `Program` node.
-    pub mut fn parse_file(file_tokens: List<Token>, file: u64) -> u64 {
-        .tokens = copy(file_tokens)
+    pub mut fn parse_file(file_tokens: iso List<Token>, file: u64) -> u64 {
+        .tokens = consume(file_tokens)
         .i = 0
         .file = file
         .run()
@@ -427,6 +427,7 @@ pub struct Parser {
         discard .expect("{", "")
         .push_open(name.text)
         mut has_new: bool = false
+        mut has_copy: bool = false
         members: loop not .failed {
             .skip_newlines()
             if .at("}") {
@@ -453,6 +454,17 @@ pub struct Parser {
                 }
                 has_new = true
                 .add(methods, .struct_new())
+            } else if .at("copy") and .at_next(1, "{") {
+                if member_public {
+                    .fail_tok(.tok(0), "`copy` is not marked `pub`: it runs whenever the type is copied")
+                    break members
+                }
+                if has_copy {
+                    .fail_word(.tok(0), "`", name.text, "` already has a `copy`")
+                    break members
+                }
+                has_copy = true
+                .add(methods, .struct_copy())
             } else if .at("fn") or (.at("mut") and .at_next(1, "fn")) {
                 mutating: bool = .at("mut")
                 if mutating {
@@ -484,7 +496,7 @@ pub struct Parser {
         n: u64 = .mk_at("Fn", start, .quoted("mut new"))
         params: u64 = .group("Params")
         .add(n, params)
-        .params(params, false, false, false)
+        .params(params, false, false, true)
         discard .expect(")", "")
         if .at("->") {
             .fail_tok(.tok(0), "`new` has no result: it sets the fields of the struct it builds")
@@ -492,6 +504,18 @@ pub struct Parser {
         }
         .add(n, 0)
         .add(n, .block(.quoted("new")))
+        .end_statement()
+        return n
+    }
+
+    /// `copy { }` in a struct: runs on the new value once `copy(...)` has copied its words and its
+    /// fields, so the copy can take storage of its own (decision 240).
+    mut fn struct_copy() -> u64 {
+        start: Token = .advance()                   // the word `copy`
+        n: u64 = .mk_at("Fn", start, .quoted("mut copy"))
+        .add(n, .group("Params"))
+        .add(n, 0)
+        .add(n, .block(.quoted("copy")))
         .end_statement()
         return n
     }

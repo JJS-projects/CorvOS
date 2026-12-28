@@ -91,9 +91,9 @@ pub struct Lexer {
     last_camel: bool                // the last token is an identifier in CamelCase
     cursor: u64                     // where an escape ended
 
-    new(region: Region, source: Text) {
+    new(region: Region, source: iso Text) {
         .region = copy(region)
-        .source = copy(source)
+        .source = consume(source)
         .keywords = TextMap(region: region)
         .tokens = List(region: region)
         .brackets = List(region: region)

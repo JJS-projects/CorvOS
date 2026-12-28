@@ -994,7 +994,8 @@ milestone 3 (steps 3a to 3c are done), the rest after. It is being built in thre
 - **`iso`** (owned, the only reference) is written on an actor's field or a function's
   parameter of struct or enum type: `mut latest: iso Reading`, `fn keep(r: iso Reading)`.
   A plain local is owned without a word; a bare parameter is a read-only lend (unchanged).
-  A `new` parameter or a handler parameter may be `iso` (or `val`, section 11.13). On a
+  A `new` parameter or a handler parameter may be `iso` (or `val`, section 11.13); a
+  struct's `new` too since decision 240 (11.24). On a
   local, a number, or a `mut` parameter it is an error.
 - **`consume(x)`** gives away an owned variable (a local, or an `iso` parameter) or a
   `mut iso` field of the actor. It is a new value nothing else holds, so it can be
@@ -1228,7 +1229,7 @@ milestone 3 (steps 3a to 3c are done), the rest after. It is being built in thre
   (offset 1816), not in the value, so a `Region` can be copied (`copy(region)`) and held by a struct. `make_region`
   still works once, and only from the whole peripherals.
 - **`List<T>`** is a generic struct in `raven/trusted/region.rook` with a `new(region: Region)`; its
-  methods are `len`, `get` (a copy), `set`, `push`, `pop`, `clear`, and an index outside the list panics.
+  methods are `len`, `get` (the value's words), `set`, `push`, `pop`, `clear` (and `take`, 11.24), and an index outside the list panics.
   Room comes from the region on the first `push`, 4 elements, then doubling; the old room is not given back.
 - **Trusted-only builtins** (inside `unsafe` in a trusted file, like `load64`): `store_element(base, index, value)`,
   `value = load_element(base, index)` (the type is that of the place it goes to) and `words_of(value)` (the
@@ -1253,6 +1254,43 @@ milestone 3 (steps 3a to 3c are done), the rest after. It is being built in thre
   `Name<Args>`: a user of `TextMap<Info>` imports `TextMap` and `Info`, not `List` or `Text` unless it uses
   them. The type arguments are checked where they were written. (A bug in 11.19's first version, found when
   `TextMap` was written; test `rook/generics_files_hidden`.)
+
+### 11.24 A copy has storage of its own (decision 240)
+
+- **`copy(x)` never shares storage with `x`.** It copies the value's words, then, for a type whose
+  words are not enough, runs the type's `copy` method on the new value. A `List`'s copy takes fresh
+  room and copies each value into it, so a copied `List<Text>` copies every `Text`'s bytes too; changing
+  either one, by `set` or `push`, never changes the other. (Owner's choice, decision 240; before it, a
+  copy shared the list's storage and its spare room.)
+- **A struct may declare `copy { }`** (not `pub`, at most one, no parameters), which runs on the new
+  value. The compiler writes the rest: a struct copies each field that needs it (`.f = copy(.f)`)
+  before its own block, and an enum rebuilds its value from copies of its fields. `List` is the one
+  type in the library with a block; `Text`, `TextMap` and any struct or enum holding them get theirs
+  written. The block is not a method: `x.copy()` is an error, as before.
+
+```rook
+pub struct List<T> {
+    ...
+    copy {                       // in raven/trusted/region.rook
+        ...                      // take fresh room, store copy(value) for each value
+    }
+}
+
+a: Named = Named(name: t, n: 5)
+b: Named = copy(a)               // b.name has its own bytes
+```
+
+- **A struct's `new` may take an `iso` parameter and give it to a field**: `new(t: iso Text) {
+  .t = consume(t) }`, called with a new value or `consume(x)`. `new` still may not consume a field,
+  which has no value yet. With copies that own their storage, this is how a value is handed to a
+  struct without copying it.
+- **`list.take()`** moves a `List`'s values into a new list and leaves it empty: nothing is copied,
+  and the emptied list takes fresh room on its next `push`. The self-hosted compiler hands each stage's
+  tree to the next this way (`Checker(nodes: generics.nodes.take(), ...)`).
+- **Not covered: `get`.** `list.get(i)` still gives the value's words, not a `copy`, so a `Text` or
+  `List` taken from a list with `get` shares that element's storage until it is stored back with `set`
+  (the compiler's own pattern: `n: Node = .nodes.get(i)`, change `n`, `.nodes.set(i, n)`). Whether
+  `get` should copy too is open: it would make every `get` of a struct holding a list allocate.
 
 ## 12. Open questions
 

@@ -196,6 +196,13 @@ class Parser:
                 if any(m.name == "new" for m in methods):
                     raise CompileError(f"`{name}` already has a `new`", self.peek().pos)
                 methods.append(self.struct_new(name))
+            elif self.at("copy") and self.peek(1).kind == "{":
+                if member_public:
+                    raise CompileError("`copy` is not marked `pub`: it runs whenever the type is "
+                                       "copied", self.peek().pos)
+                if any(m.name == "copy" for m in methods):
+                    raise CompileError(f"`{name}` already has a `copy`", self.peek().pos)
+                methods.append(self.struct_copy(name))
             elif self.at("fn") or (self.at("mut") and self.peek(1).kind == "fn"):
                 mutating = self.at("mut")
                 if mutating:
@@ -228,7 +235,7 @@ class Parser:
         while not self.at(")"):
             ptok = self.expect("ident", "parameter name")
             self.expect(":")
-            params.append(S.Param(ptok.text, self.type_ref(), ptok.pos))
+            params.append(S.Param(ptok.text, self.type_ref(allow_iso=True), ptok.pos))
             if not self.at(")"):
                 self.expect(",", "`,` or `)`")
         self.expect(")")
@@ -238,6 +245,14 @@ class Parser:
         body = self.block({"new"})
         self.end_statement()
         return S.FnDecl("new", params, None, body, start.pos, False, True, owner, None)
+
+    def struct_copy(self, owner):
+        """`copy { }` in a struct: runs on the new value once `copy(...)` has copied its words
+        and its fields, so the copy can take storage of its own (decision 240)."""
+        start = self.advance()                      # the word `copy`
+        body = self.block({"copy"})
+        self.end_statement()
+        return S.FnDecl("copy", [], None, body, start.pos, False, True, owner, None)
 
     def actor_decl(self, public, separate=False):
         start = self.expect("actor")

@@ -140,6 +140,38 @@ pub struct List<T> {
         .capacity = 0
     }
 
+    /// A copy has storage of its own (decision 240): `copy(...)` has copied the four fields, so
+    /// this takes fresh room for the values and copies each one into it (a value that holds
+    /// storage gets its own too). An empty copy takes room on its first `push`.
+    copy {
+        if .count == 0 {
+            .capacity = 0
+            return
+        }
+        unsafe {
+            rt_first: T = load_element(.block.address, 0)
+            rt_fresh: Block = .region.block(.count * words_of(rt_first) * 8)
+            copying: loop rt_at: u64 in 0..(.count) {
+                rt_item: T = load_element(.block.address, rt_at)
+                store_element(rt_fresh.address, rt_at, copy(rt_item))
+            }
+            .block = copy(rt_fresh)
+            .capacity = .count
+        }
+    }
+
+    /// Moves the values into a new list and leaves this one empty (decision 240). Nothing is copied,
+    /// and the two never share storage: this one takes fresh room on its next `push`.
+    pub mut fn take() -> List<T> {
+        mut out: List<T> = List(region: .region)
+        out.block = copy(.block)
+        out.count = .count
+        out.capacity = .capacity
+        .count = 0
+        .capacity = 0
+        return out
+    }
+
     /// How many values it holds.
     pub fn len() -> u64 {
         return .count

@@ -1,0 +1,14 @@
+// A struct's `copy` block runs whenever the struct is copied, so it isn't marked `pub`.
+// error: 11:9: `copy` is not marked `pub`: it runs whenever the type is copied
+
+struct Tally {
+    n: u64
+
+    new(n: u64) {
+        .n = n
+    }
+
+    pub copy {
+        .n = 0
+    }
+}
