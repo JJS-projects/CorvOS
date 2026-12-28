@@ -4,9 +4,9 @@
 // `b.push(3)` leave `a` alone, and `a.push(4)` leaves `b` alone: a is [1, 2, 4], b is [9, 2, 3], so
 // 1, 9, 3, 4. `x` holds the Text "ab" (room for 4); `y = copy(x)` has its own bytes, so after
 // `y.name.push('c')` and `x.name.push('d')` they are "abc" and "abd": 99, 100. The enum `m` holds a copy
-// of "ab" and 7; its copy matches as length 2 plus 7: 9. Copying a List<Text> of one 2-byte Text takes
-// room for the list's one value (a Text is 5 words: 40 bytes) and for the Text's 2 bytes (2 slots of 8
-// bytes): 56. The copy's Text has length 2. `Counted`'s own `copy` block counts: the copy says 1, the
+// of "ab" and 7; its copy takes room for its own 2 bytes (2 slots of 8 bytes): 16, and matches as length 2
+// plus 7: 9. Copying a List<Text> of one 2-byte Text takes room for the list's one value (a Text is 5
+// words: 40 bytes) and for the Text's 2 bytes (2 slots of 8 bytes): 56. The copy's Text has length 2. `Counted`'s own `copy` block counts: the copy says 1, the
 // original 0, and the copy's text is its own (length 3 after a push, the original stays 2). `take`
 // moves a's three values into `moved` and leaves `a` empty: 3, 0; `a.push(8)` takes fresh room, so
 // `moved.get(0)` is still 1.
@@ -16,6 +16,7 @@
 // expect: 4
 // expect: 99
 // expect: 100
+// expect: 16
 // expect: 9
 // expect: 56
 // expect: 2
@@ -85,7 +86,9 @@ fn test_main(peripherals: Mmio) {
     print_u64(x.name.at(2) as u64)
 
     m: Maybe = Has(name: copy(t), n: 7)
+    before_enum: u64 = region.left()
     k: Maybe = copy(m)
+    print_u64(before_enum - region.left())
     match k {
         Has(name: s, n: v) => print_u64(s.len() + v)
         Empty => print_u64(0)
